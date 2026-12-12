@@ -63,7 +63,7 @@ a{color:inherit}
   <div class="wrap"><table><thead><tr><th>Team</th><th>File</th><th>Received</th><th>Check</th><th>Runs so far</th><th></th></tr></thead><tbody id="subs"></tbody></table></div>
  </section>
  <section>
-  <h2>Leaderboard <small>(best run per world, added up)</small></h2>
+  <h2>Leaderboard <small>(average of all runs per world, added up)</small></h2>
   <div class="wrap"><table><thead id="bh"></thead><tbody id="board"></tbody></table></div>
  </section>
 </main>
@@ -108,8 +108,9 @@ async function tick(){
  $('all').disabled=!s.submissions.some(x=>!x.problems.length);
  const names=[...new Set(s.board.flatMap(t=>Object.keys(t.worlds)))].sort();
  $('bh').innerHTML='<tr><th>#</th><th>Team</th><th class="num">Total</th><th class="num">Rescued</th>'+names.map(n=>`<th class="num">${esc(n)}</th>`).join('')+'</tr>';
- $('board').innerHTML=s.board.map((t,i)=>`<tr><td>${i+1}</td><td><b>${esc(t.team)}</b></td><td class="num"><b>${t.total}</b></td><td class="num">${t.rescued}</td>`+
-  names.map(n=>`<td class="num">${t.worlds[n]?t.worlds[n].score+' <small>('+t.worlds[n].rescued+'/'+t.worlds[n].total+', '+fmt(t.worlds[n].elapsed)+')</small>':'-'}</td>`).join('')+'</tr>').join('')||
+ // rules v1.6: a world score is the average of all official runs on that world; a team with fewer runs than the others is INCOMPLETE
+ $('board').innerHTML=s.board.map((t,i)=>`<tr><td>${t.rank||i+1}</td><td><b>${esc(t.team)}</b>${t.status&&t.status!=='complete'?'<br><small class="bad">'+esc(t.status)+'</small>':''}</td><td class="num"><b>${t.total}</b></td><td class="num">${t.rescued}</td>`+
+  names.map(n=>`<td class="num">${t.worlds[n]?t.worlds[n].score+' <small>('+t.worlds[n].rescued+'/'+t.worlds[n].total+', '+fmt(t.worlds[n].elapsed)+(t.worlds[n].runs?', avg of '+t.worlds[n].runs:'')+')</small>':'-'}</td>`).join('')+'</tr>').join('')||
   '<tr><td colspan="4" class="mute">No finished runs yet.</td></tr>';
 }
 tick();setInterval(tick,2000);

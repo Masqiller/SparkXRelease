@@ -3,7 +3,7 @@
 
 Proves, in a live simulation, that the competition machinery progresses the way the rules say:
 every rescue is confirmed, every clue is released by the right person, a rescue that follows its
-clue earns the clue-led bonus, aftershocks are triggered, and ending in the base zone earns the
+clue is released (the clue-led +50 needs a search area and is paid at the end, rules v1.5), aftershocks are triggered, and ending in the base zone earns the
 return and time bonuses. It places the rover at each survivor's approach point (Gazebo set_pose),
 waits out the 2 s dwell and files a perfect report, clue sources before their targets.
 
@@ -112,7 +112,9 @@ def main():
         got = sorted(h.hint_id for h in r.hints)
         want = sorted(s['releases'])
         clue_led = s['id'] in targets and any(target_of[h] == s['id'] for h in released)
-        base = 100 + (50 if clue_led else 0)
+        # rules v1.5: a rescue is always answered with 100 + accuracy bonus; a clue-led +50 (which needs a search area
+        # on /team/clues, not published by this check) is only added at the end of the mission, as CLUE_BONUS
+        base = 100
         ok = r.success and r.survivor_id == s['id'] and got == want and base <= r.score_delta <= base + 20
         print(f'{"OK  " if ok else "FAIL"} {s["id"]} ({s["kind"]}, {s["posture"]}): {r.message[:70]}  points {r.score_delta:+d}'
               f'{"  [clue-led]" if clue_led else ""}  clues released {got}')

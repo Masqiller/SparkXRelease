@@ -237,12 +237,14 @@ class Dashboard:
                    for h in r.released],
             aftershocks=[dict(x=a['x'], y=a['y'], yaw=a['yaw'], w=a['width']) for a in r.aftershocks_done],
             events=r.events[-40:][::-1],
-            behavior=None if n.last_behavior is None else dict(state=n.last_behavior.state,
-                                                               detail=n.last_behavior.detail),
+            # team text: shortened, so a huge message cannot make /state too big to fetch
+            behavior=None if n.last_behavior is None else dict(state=str(n.last_behavior.state)[:64],
+                                                               detail=str(n.last_behavior.detail)[:300]),
             base=dict(x=r.start.x, y=r.start.y, r=r.rs['base_zone_radius_m'], yaw=r.start.yaw),
             integrity=dict(status=integ['status'], note=integ['note'], fingerprint=integ['digest'][:16],
                            files=integ['files'], changed=(integ['modified'] + integ['added'] + integ['removed'])[:12]),
             lockdown=dict(competition=n.competition, require_integrity=n.require_integrity,
-                          policy=n.violation_policy, start_block=n.start_block, disqualified=n.disqualified),
+                          policy=n.violation_policy, start_block=n.start_block, disqualified=n.disqualified,
+                          private_link=getattr(n, 'private_link', '')),
             violations=n.violations[-20:],
             log_dir=n.log_dir, pi=math.pi)

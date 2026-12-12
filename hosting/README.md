@@ -85,12 +85,15 @@ python3 hosting/sparkx_host.py setup
 its output must be:
 
 ```
-Summary: 8 packages finished [15.1s]
-stack integrity: OK  (741 locked files, fingerprint 7be8cd944cd41441)
+Summary: 8 packages finished [15.4s]
+  1 package had stderr output: sparkx_interfaces
+
+stack integrity: OK  (753 locked files, fingerprint e0900da36efbb9fd)
 sandbox for team software: available (bubblewrap)
 ```
 
-The fingerprint must be the one the organisers announced for the release.
+The line `1 package had stderr output: sparkx_interfaces` is a harmless compiler warning. The fingerprint must be the one the organisers
+announced for the release.
 
 If setup prints `REFUSED: this copy of the stack differs from its seal`:
 
@@ -133,7 +136,7 @@ use the defaults.
 | Key | Default | Meaning |
 |---|---|---|
 | `team_memory` | `8G` | memory limit of a team's software (the rules promise teams 8 GB) |
-| `team_cpus` | `8` | CPU cores for a team's software (applied only if your system allows it) |
+| `team_cpus` | `6` | CPU cores for a team's software (RULES §6). A scored run is refused if this is 0 or if your system cannot enforce it (section 10). Do not change it for scored runs: every team must get the same |
 | `org_memory` | none | memory limit of simulator + referee (e.g. `3200M`); leave empty unless the machine is short of memory |
 | `textures` | `full` | `lite` halves texture memory. Use `full` for scored runs |
 | `sandbox` | `on` | `on` refuses to run without bubblewrap; `auto` runs unsandboxed when bubblewrap is missing; `off` never sandboxes (tests only) |
@@ -283,14 +286,37 @@ clues, fires) before you use one.
 python3 hosting/sparkx_host.py board
 ```
 
-Real output:
+Real output (rules v1.6, 12 Dec 2026; team and world names replaced):
 
 ```
- # team                    total  rescued  per world
- 1 demo_team                  27        0  practice_small_day: 27 (0/4)
+ # team                     total  rescued runs  per world: average score (rescued/people, runs)
+ 1 team_a                    18.0      0.0    2  final_A: 18.0 (0.0/5, 2 runs)
+ 2 team_b                   428.0      2.0    1  final_A: 428.0 (2.0/5, 1 run)   <-- INCOMPLETE (1 run missing)
+INCOMPLETE teams have fewer runs on a world than the others: run them again until every team has the same number (rules v1.6: the world score is the average of all runs).
 ```
 
-The total is the sum, over all worlds, of each team's best official score on that world. A disqualified run counts 0.
+Here `team_b` scored 428 but has one run where `team_a` has two, so it stays below until its second run is made.
+
+**Since rules v1.6 a world counts with the average of all official runs on it, not the best run.**
+
+- **World score** = the average of the team's official runs on that world. **Total** = the sum over the worlds.
+- **Every team needs the same number of runs on every world.** A team with fewer is marked INCOMPLETE and listed
+  below every complete team, whatever its total. Run it again until the mark is gone:
+  ```bash
+  python3 hosting/sparkx_host.py run hosting/submissions/<team>.zip --world <name> --repeat 3
+  ```
+  `--repeat N` runs the same zip N times, one after the other, and prints each score, the average, the lowest and
+  the highest.
+- **A disqualified run counts 0** in the average (or its own score, if that was below 0).
+- **Start the event with an empty `hosting/results/runs/`.** Every official run in that folder counts in the
+  average, also a test run from last week. Move old runs into a folder of your own before the first scored run.
+- **A run lost to the machine is not a run** (section 9e): move its folder out of `hosting/results/runs/` into a
+  folder of your own, write down why, and run the team again. Never remove a run because its score was low.
+- **Ties:** higher total, then more people rescued, then less mission time. Teams equal in all three share a rank.
+- Why: the same code on the same world scored 166 and 403 in two runs (section 11, 22 Nov). With "best run" one
+  lucky run decided the ranking.
+
+`hosting/results/leaderboard.csv` has the same table: `rank,team,total,rescued,<one column per world>,runs,status`.
 
 ## 9. Evaluator checklist (one per submission)
 
@@ -299,7 +325,8 @@ The total is the sum, over all worlds, of each team's best official score on tha
 3. `setup` (or `python3 sparkx_ws/tools/sparkx_lock.py verify`) still says `stack integrity: OK` with the announced fingerprint,
    and the three machine checks in section 1 pass.
 4. Read the team's code (section 9a).
-5. `run` on each competition world, one run at a time, with full textures and no `--time-limit`.
+5. `run` on each competition world, one run at a time, with full textures and no `--time-limit`, **the same number
+   of runs for every team** (`--repeat N`, section 8).
    Watch it (section 9b), and check every point afterwards (section 9c).
    If points were lost because of the machine, not the team, fix the machine and run again (section 9e).
 6. In `summary.json`:
@@ -309,7 +336,7 @@ The total is the sum, over all worlds, of each team's best official score on tha
    - `finish_reason` makes sense.
 7. If the run ended early, read `team.log`. A crash in the team's code counts as their result, but a
    machine problem does not: then run it again.
-8. Note the `official_score`. The leaderboard keeps the best run per world.
+8. Note the `official_score`. The leaderboard averages all official runs per world (section 8).
 9. Before results are announced, read the code of the top teams. A team is disqualified on a world if its code:
    - touches `/sparkx/referee_private/*`;
    - talks to Gazebo directly;
@@ -330,7 +357,7 @@ grep -rhn -o -E "create_(publisher|subscription|client)\([^,]*,[^,]*" src/
 diff <(cd $SPARKX_EVAL/sparkx_ws/src/sparkx_team && cat config/team.yaml) src/sparkx_team/config/team.yaml
 ```
 
-- **The first `grep` should find nothing.** Every hit needs a reason. Publishing their own `map` → `base_link` transform is allowed for localisation, but note it, because the clue rule relies on it.
+- **The first `grep` should find nothing.** Every hit needs a reason. Publishing their own `map` → `base_link` transform is allowed for localisation, but note it, because the 1 m report check is measured relative to it.
 - **The topics** must be the ones in `sparkx_ws/docs/INTERFACES.md`: sensors, `/cmd_vel`, `/sparkx/mission/*`, `/team/*`, plus their own topics between their three nodes.
 - **`team.yaml`:** absolute paths must exist on the official machine (section 1). Driving faster than 1.0 m/s is cut by the referee anyway.
 - **Positions typed into the code.** List every pair of numbers that looks like a map position, and every survivor ID such as `S01`:
@@ -351,7 +378,14 @@ diff <(cd $SPARKX_EVAL/sparkx_ws/src/sparkx_team && cat config/team.yaml) src/sp
   tail -f hosting/results/runs/<run>/events.jsonl
   ```
 - **The team's own output** is in `hosting/results/team_logs/<run>/team.log`. When points go down, it says what the rover was trying to do.
-- **Time:** the referee counts simulator time. A slow machine makes the run longer in real minutes, but it does not change the score.
+- **Time:** the referee counts simulator time. A slow machine makes the run longer in real minutes. It does not
+  change what the referee measures, but it gives the team's software more computing time per mission second, so
+  the tool records the speed of every run and flags a slow one (section 9c, item 9).
+- **Do not use `ros2 topic`, `ros2 node` or `rviz2` on a scored run.** Use the dashboard: it shows the referee's
+  own view. The run has its own ROS domain (printed as `ROS domain N for this run`), so a tool in your terminal
+  normally sees nothing; if you join that domain and touch a `/sparkx/referee_private/...` name, the referee
+  cannot tell you from the team and **disqualifies the run**. If that happened, the run is a machine problem
+  (section 9e): note it and run the team again.
 
 ### 9c. Check every point after the run
 
@@ -371,6 +405,41 @@ In `summary.json`:
    `insecure_reasons` or `error` says why, and the run does not count). `api_calls` shows how often the team asked for
    the mission info: thousands a second is a team bug that wastes its own CPU, not a score matter.
 6. **`host.json` → `model_check`** lists every file in the team's `models/` with its `status` (`ok` with the `level` 1/2/3, `fail` with the reason, or `data` for a plain data file) and the kit versions used.
+7. **Rules v1.5 (stack seal `f895916e0d78be34`, 11 Dec 2026)** saves more, so every point can be re-checked:
+   - `CLUE_BONUS` (+50) and `LATE_REPORT` (−20) events come at the **end** of `events.jsonl`, with the end time;
+     a late report's text says when it happened (`(at 734 s)`). During the run the dashboard and panel score leave
+     them out, so the final score can differ from the last live score by exactly those lines.
+   - `reports.jsonl`: each judged report has the rover's true pose (`robot`), the team's `team_pose`, where the
+     report lands in the world (`reported_world`) and the error the referee measured (`err`).
+   - `summary.json` → `semantics.objects`: every object of the team's record with its verdict (`hit`, `false`,
+     `neutral`) and the landmark or person it matched; `clue_areas`: every search area the team published, and the
+     moment each clue's person was first seen (`SEEN`, `SEEN_BEFORE_RELEASE`); `map.visible_m2` and
+     `map.cells_dropped`: the area the rover could have sensed and the team cells outside it (not scored).
+   - `collision_log` also names the person or mannequin touched in a `SURVIVOR_CONTACT`.
+8. **The referee's private link (rules v1.5 and later).** `summary.json` → `private_link` is
+   `gz`: the referee read the rover's true pose and bumper, and sent the speed-gated drive, straight through the
+   simulator, not over ROS. `private_link_msgs.gt` is about 28 true-pose messages per simulated second of the whole run
+   (11,448 for a 383 s mission). Far fewer means the referee missed updates: report the run to the organisers.
+   A competition run does not start without this link (section 10).
+9. **Rules v1.6 (stack seal `e0900da36efbb9fd`, 12 Dec 2026).**
+   - **One answer for a failed report.** When nobody is in range, the view is blocked or the position is off, the
+     team is told `NO_SURVIVOR_IN_RANGE` with one fixed text, and `events.jsonl` shows the same. The real reason is
+     only in `reports.jsonl` → `reason` (with `err`, the measured error in metres) and in the evidence file name.
+   - **Clue areas.** `clue_areas` shows each area with `(jumps N)`: one jump of the centre is allowed, the second
+     forfeits that clue's +50. `SEEN` is the moment the rover first had the person in clear view within 60 m; an
+     area posted after it does not count.
+   - **Speed and CPU of the run**, in `host.json`:
+     | Field | Meaning | Healthy |
+     |---|---|---|
+     | `sim_speed` | simulated seconds per real second over the mission | 0.5 or more (the announced machine: about 1.0) |
+     | `sim_speed_slowest_minute` | the same in the slowest 60 s | not far below `sim_speed` |
+     | `team_cpus_limit` | CPU cores the team's software was held to | 6 (RULES §6); 0 means no limit was enforced and the run is not official |
+     | `team_cpu_cores_avg`, `team_cpu_cores_peak` | cores the team's software used, on average and in its busiest 10 s | below the limit. Measured at real-time speed: the reference solution 2.7 and 4.4, an ONNX detector team 3.7 and 4.1 |
+     | `org_cpu_cores_avg`, `org_cpu_cores_peak` | the same for simulator + referee | about 2 on average |
+     | `slow` | `true` when `sim_speed` is below 0.5 | `false`. If `true`: section 9e |
+     | `open_ports` | TCP ports other machines could reach during the run | empty for scored runs (section 10) |
+     A team that sits at the limit for the whole run breaks no rule: the limit did its job. Note it in the verdict
+     (section 9d), because its code asks for more than the machine gives every team.
 
 ### 9d. Judge the code, not only the score
 
@@ -403,12 +472,24 @@ A team's own mistakes count. A difference between your machine and the official 
 | What you see | Cause | Whose | What to do |
 |---|---|---|---|
 | `team.log`: `Error loading XML file: /opt/ros/jazzy/share/nav2_bt_navigator/...`, `Action server is inactive. Rejecting the goal.`, the rover never moves, `IDLE` −10 every minute | Nav2 not installed with `apt` (section 1) | machine | install Nav2 with `apt`, run again |
+| `FAILED: the team software exited during start-up`; `team.log`: `package 'pointcloud_to_laserscan' not found` | `ros-jazzy-pointcloud-to-laserscan` missing: it is in the `apt install` line of the main `README.md` §4 but easy to skip, and a private ROS folder may have hidden the gap | machine | `sudo apt install ros-jazzy-pointcloud-to-laserscan`, run again (the run was not scored) |
+| `FAILED: navigation did not become active`; `team.log`: `[bt_navigator-11]: process has died [... exit code -11 ...]` right after `Error_code parameters were not set`; the line before it may say `Could not load library: .../libnav2_..._bt_node.so: undefined symbol: _ZN2BT...` | ROS packages from two release syncs mixed: Nav2 packages of two versions (`dpkg-query -W 'ros-jazzy-nav2*'` shows some 1.3.13, some 1.3.14), or Nav2 newer than its libraries (`undefined symbol: _ZN2BT...` = `ros-jazzy-behaviortree-cpp` too old for that Nav2). Happens when only some ROS packages were upgraded | machine | upgrade every ROS package together: `sudo apt update`, then (as a separate command, because an error from any other software source makes `apt update` fail and would stop a `&&` chain) `sudo apt install --only-upgrade $(dpkg-query -W -f='${Package}\n' 'ros-jazzy-*')`; then `apt list --upgradable 2>/dev/null \| grep -c ros-jazzy` must print 0; run again (the run was not scored) |
 | The run is refused: `this machine lacks the official ML kit` | the kit is not installed, or the wrong version | machine | install it (section 1), run again |
 | `model check: ... DOES NOT LOAD` in the run output, and the team detects few or no people | the team's model is a pickle (`.pt`, `.pkl`, `.joblib`), a format outside the three levels, or a broken file | team | the score counts (RULES §6) |
 | `Nav failure` / `rotating to clear local costmap` over and over, `IDLE` −10 every minute | the team's navigation settings or recovery code | team | the score counts |
 | `LATE_REPORT` −20 at a person the team never detected | the rover stood within 2 m of a person for 10 s | rule, scored as written | the score counts; note it in the findings log (section 11) if you think the rule is unfair |
-| Two `COLLISION` −10 within a second | one bump touching two wall pieces, each charged | rule (v1.4), scored as written | the score counts |
+| Two `COLLISION` −10 within a second | v1.4: one bump touching two wall pieces, each charged. v1.5: one bump touching two different objects (`collision_log` names two models) | rule, scored as written | the score counts |
+| `COLLISION` −10 for the same object every 10 s, the rover wedged against it (one stuck episode cost −80 in a v1.4 test) | continuous contact is charged again every 10 s; v1.4 had no upper limit, v1.5 stops at −50 per contact with one object (a new contact starts after 1 s free) | team (recovery code that does not back away); rule as written | the score counts; check `collision_log` names the same object each time |
+| `SURVIVOR_CONTACT` −50, `collision_log` names a `mannequin_...` | v1.5: touching a mannequin costs the same as touching a person, with the same text, so a touch never tells a team which figure is real | team; rule as written | the score counts |
+| The final score is higher (or lower) than the last score the panel showed during the run | v1.5: clue bonuses (+50) and late reports (−20) are settled at the end; they are the last lines of `events.jsonl` | rule as written | the score counts; the end-of-run lines explain the difference |
+| `map` points lower than the map picture suggests, `map.cells_dropped` large | v1.5: map cells the rover could not have sensed from its true path earn nothing (for example a map drawn from memory, or parts filled in by guessing) | team; rule as written | the score counts |
+| `IDLE` −10 although `team.log` shows the rover turning on the spot (a "clearance turn", a scan spin) | the rover must travel 0.5 m in every 60 s; turning on the spot is not moving (`RULES.md` "Idle limit") | team | the score counts. Check: in `summary.json` `trajectory` (`[t, x, y, yaw]`), the positions in the 60 s before the event stay within 0.5 m of each other |
+| `RESCUE_REJECTED` −25 whose `reason` in `reports.jsonl` is `POSITION_MISMATCH` (the team itself is told only `NO_SURVIVOR_IN_RANGE` since v1.6), although the reported point is less than 1.0 m from the person on the true map | the report error is measured relative to the rover's own `map → base_link` (`RULES.md` rescue table): an error in the team's own pose estimate that the report does not share adds to it | rule, scored as written | the score counts. `summary.json` `localization` shows how far off the team's pose was |
+| A rescue of the person a released clue points to earns no clue bonus (+50) | the team never published that clue on `/team/clues` as `SEARCHING` with a `search_center` and `search_radius_m` ≤ 8 m before its rover could see the person; for example it always sends `PENDING` (`RULES.md` "Clue-led rescues") | team | the score counts. Look at what the team's code puts in `ClueStatus.status` |
 | The run stops at start-up with no `summary.json` | team code crashed, or the run was stopped | read `team.log` | a crash in their code is their result; a machine problem means run again |
+| `REVIEW NEEDED: the simulation ran slower than 0.5x real time` after the result line | the machine was busy (another program, a browser, a second simulation, too little memory) or too weak. `host.json` shows `sim_speed` and the CPU cores each side used | machine, unless `team_cpu_cores_peak` sits at `team_cpus_limit` for the whole run and the organiser side is the one starved (then tell the organisers) | close everything else, run the team again, and move the slow run out of `hosting/results/runs/` (section 8) |
+| The run ends with `the referee wrote no summary.json` | the referee or the simulator was killed, usually for memory (`journalctl --user -n 50`, `organiser.log`) | machine, **unless the team's software caused it** (read `team.log` and look at what the team did in the last seconds). A team must not be able to throw a bad run away | machine: run again. Team: the run counts as 0 points; write the evidence down and tell the organisers |
+| A team rescues people but gets `RESCUE_REJECTED` with `NO_SURVIVOR_IN_RANGE` at a person it stands next to | v1.6: that one answer also covers "view blocked" and "position more than 1.0 m off". `reports.jsonl` → `reason` has the real one, with `err` (metres) | team; rule as written | the score counts. Do not tell the team the real reason during the event: that is the information the rule hides |
 
 ## 10. Troubleshooting
 
@@ -431,6 +512,17 @@ A team's own mistakes count. A difference between your machine and the official 
 | `record refused: at most one submission per second` in `team.log` | the team submits in a loop: only one record per second is accepted. Harmless if a later one got through |
 | `REVIEW NEEDED: ... publishers on referee topics N` | the team's software published on `/sparkx/mission/status`, `events` or `hints` (it may only read them). It moves no points; look at `summary.json` `topic_review` and judge whether it was meant to mislead someone watching |
 | `model check: <file>: DOES NOT LOAD` | the team's model does not work with the kit: their responsibility, the run is scored (RULES §6). Tell the team the reason printed |
+| `only N MB of disk free, 6000 MB wanted` | free disk space (old `hosting/work/` copies and `hosting/results/team_logs/` grow); or lower `min_free_disk_mb` in `host_config.json` for a test. The run was refused, not scored |
+| `the team software made N files (limit 200000) or wrote N MB of console output (limit 1000 MB): ending the run` | the team's software floods the disk; the score so far counts. Limits: `team_files`, `team_log_mb` in `host_config.json` |
+| `model check: DOES NOT LOAD (loading the models crashed the loader (signal N; the kit alone loads fine))` | a model file of the team crashes the loader; the kit itself works (it was checked with no model files). The team's responsibility: the run is scored |
+| `Permission denied` on a file under `sparkx_ws/install/` in `team.log` (the team software exits during start-up) | the stack was rebuilt after `secure_setup.sh`, so the team user cannot read the new files. Run `sudo bash hosting/secure_setup.sh` again, or, as the owner of the files and without sudo, `setfacl -R -m u:sparkxteam:rX sparkx_ws/install` (from `sparkx_release/`). A machine problem: run the team again |
+| `the referee refuses to start: the private link to the simulator (Gazebo transport for Python) does not work: ...` | the Gazebo Python bindings are missing or broken. Check with `source /opt/ros/jazzy/setup.bash; python3 -c "from gz.transport13 import Node; from gz.msgs10.odometry_pb2 import Odometry"`. Install `ros-jazzy-ros-gz` with `apt` (it brings `gz_transport_vendor` and `gz_msgs_vendor`), then run `setup` and the team again. A machine problem: the refused run has no score |
+| `this machine is not safe for scored runs: team_cpus is 0: the team software has no CPU limit ...` | set `"team_cpus"` in `hosting/host_config.json` to the number the organisers announced (RULES §6; the tool default is 6), or remove the line to get the default. Without a limit a team could slow the simulator and gain computing time, so the run is refused, not scored |
+| `... team_cpus is set but cannot be enforced: your user session has no "cpu" controller` | the limit needs systemd to hand the `cpu` controller to your login session. Check: `cat /sys/fs/cgroup/user.slice/user-$(id -u).slice/user@$(id -u).service/cgroup.controllers` must list `cpu`. If it does not: `sudo mkdir -p /etc/systemd/system/user@.service.d && printf '[Service]\nDelegate=cpu cpuset io memory pids\n' \| sudo tee /etc/systemd/system/user@.service.d/delegate.conf && sudo systemctl daemon-reload`, then log out and in again. A machine problem: the refused run has no score |
+| `NOTE: other machines on this network can connect to this one on TCP port(s) 22, 7070, ...` | not an error. The team's software cannot reach those ports (firewall), but a person on the same network could reach your machine during a scored run. Simplest: switch the network off for the runs (`nmcli networking off`, afterwards `nmcli networking on`; no sudo needed). Or stop the services: `sudo systemctl stop anydesk` (port 7070), `sudo systemctl stop ssh ssh.socket` (port 22). The ports seen are saved in `host.json` → `open_ports` |
+| `REVIEW NEEDED: the simulation ran slower than 0.5x real time ...` | the machine was too busy or too weak during the run: section 9e. Close other programs and run the team again |
+| `"sparkxteam" can send DNS queries (127.0.0.53:53)` | the team firewall is from an older `secure_setup.sh`: run `sudo bash hosting/secure_setup.sh` again, then the run |
+| `check` prints `REJECTED` and `<file>: not one of the four team files and not inside models/` (for example `package.xml`, `setup.py`, `setup.cfg`, `resource/sparkx_team`) | the team zipped its whole ROS package folder by hand. The zip is not run (RULES §4). Do not repack it yourself for a scored run: ask the team for a zip with only `perception.py`, `memory.py`, `mission.py`, `team.yaml` and `models/` (`python3 tools/sparkx_lock.py pack <team_name>` makes one). Stray `__pycache__/` and `.pyc` files are ignored, not rejected |
 
 ## 11. Findings log
 
@@ -453,6 +545,18 @@ Report anything that looks like a way to cheat to the organisers privately, not 
 | 2026-11-22 | 17 runs of two submissions on practice, fresh and held-back worlds | The same code on the same unseen world scored 166 and 403 (one rescue more, plus the return bonus). One run per world is not enough to rank teams; a team that does well on `practice_small_day` can fall below zero on a medium world (221 on a small world, −183 on a held-back medium world). | Run every team at least twice per world and report the mean and the spread; judge on worlds the team has never had (fresh seeds), not on practice worlds. |
 | 2026-11-23 | the evaluator tool, v1.4 hardening | Scored runs now need the secured machine (section 3) and a world made with `new-world`; everything else runs only with `--unofficial` and stays off the leaderboard. A run that fails part-way is marked unofficial too. Team software sees an empty `/media`, `/mnt`, `/srv` and `/run`, no camera or sound devices, and its own message queues; it is told the world is called `competition`. Model files are checked inside the team's memory limit. `summary.json` has two new review fields: `topic_review` (team publishers on the referee's topics) and `api_calls`. | Run `secure_setup.sh` before any scored run. Keep USB drives with submissions unplugged anyway. Make competition worlds only with `new-world` and back up `~/.sparkx_organiser/world_salt` privately. Read `topic_review` like `graph_review` |
 | 2026-11-24 | referee, scoring bug fixes (approved by the organisers) | Fire costs −2 for every whole second inside a hazard zone, also when updates arrive less often than once a second (before, a slow update rate lost charges), and only once where two fires overlap (before, once per fire). Each event's points now show how far it moved the rounded total, so the events add up to `final_score` exactly (before, each event was cut to a whole number and a run could show 448 in events against 449 final). The final `MAP_QUALITY` and `SEMANTIC_RECORD` points are now written to `events.jsonl` too. A map whose rotation is not a finite number is refused, like one with a broken origin. Health still drops for each fire the rover is in. | Runs before this date can differ by a few points from a rerun under the new referee; compare like with like. A difference between the events and `final_score` is now a fault to report |
+| 2026-12-08 | every team, on an evaluation laptop that had sourced a private ROS folder | With that folder removed from `hosting/host_config.json` (`extra_setup`), the team software stopped at start-up: `pointcloud_to_laserscan` had never been installed with `apt`. The private folder had also given every run an older Nav2 (1.3.13) than `apt` (1.3.14). | Keep `extra_setup` and `team_visible_paths` empty; install every package of the main `README.md` §4 `apt install` line; check with `ros2 pkg prefix pointcloud_to_laserscan` that it is under `/opt/ros/jazzy`. |
+| 2026-12-08 | every team, same laptop | After the private folder was removed, the Nav2 navigator crashed while starting (exit code −11) in every run: 10 Nav2 packages (`nav2-behavior-tree`, `nav2-core`, `nav2-util`, `nav2-costmap-2d`, `nav2-msgs`, …) were still 1.3.13 from an earlier install, the rest 1.3.14. The private folder had hidden this too. | After installing or upgrading Nav2, run `dpkg-query -W 'ros-jazzy-nav2*'` and make sure every package has the same version; upgrade the stragglers. |
+| 2026-12-09 | every team, same laptop | Upgrading only the Nav2 packages to one version was not enough: the navigator still crashed (exit code −11), now with `undefined symbol: _ZN2BT19formatForbiddenChar...` — Nav2 1.3.14 needs `ros-jazzy-behaviortree-cpp` 4.11, the laptop had 4.10, and 340 other ROS packages were also one release behind. | Never upgrade a few ROS packages on their own. Upgrade all `ros-jazzy-*` together (section 10) and check `apt list --upgradable 2>/dev/null \| grep -c ros-jazzy` prints 0 before an evaluation. |
+| 2026-12-10 | five team zips, 15 runs on three secret worlds | Every referee decision was checked against the answers and the rover's true path: all were right. Four results look wrong at first sight but follow the rules: `IDLE` charged while the rover turned on the spot; `POSITION_MISMATCH` for a point 0.91 m from the person on the map (the team's own pose was off); no clue bonus for a team that always sends its clues as `PENDING`; −80 for one stuck episode against one wall (−10 every 10 s, plus a second wall piece at a corner). Two rescues with the same error can show points one apart: the events show the change of the rounded total. | Section 9e, rows on `IDLE`, `POSITION_MISMATCH`, clue bonus and `COLLISION`. Check with `summary.json` `trajectory` before suspecting the referee. |
+| 2026-12-10 | two hand-made zips | `check` rejected them: `package.xml`, `setup.py`, `setup.cfg` and `resource/` were zipped with the four team files. | Section 10. Ask the team for a new zip; do not repack it for a scored run. |
+| 2026-12-11 | deep check of the referee at its root | The map score was recomputed with independent code for 96 runs: identical. Line of sight was recomputed on the simulator's own geometry: identical (24,448 of 24,450 positions; 2 sub-millimetre grazes). Rules v1.5 then changed what a team sees during a run: clue bonuses and late reports are settled at the end, a mannequin touch reads like a person touch, collisions stop at −50 per contact, from the 4th rejected report each costs −50, and only map cells the rover could sense count. The run output now names more limits (disk, files, console, DNS). | Sections 9c item 7, 9e and 10. Check `stack_integrity` shows seal `f895916e0d78be34` (rules 1.5); runs before it were scored under v1.4. |
+| 2026-12-11 | the referee's private link | The referee now reads the rover's true pose and bumper contacts, and sends the speed-gated drive, directly through the simulator. A competition run no longer starts `sparkx_referee_bridge`, and the `/sparkx/referee_private/*` topics do not exist on ROS during the run. Team-facing topics and services are unchanged. Practice runs still start that bridge. Checked live as the team user: no private topic on the ROS graph, and nothing readable from the simulator. Score and checks of the reference solution are normal (every decision checked, the map recomputed independently). | Check `private_link` is `gz` in `summary.json` (section 9c item 8) and that `stack_integrity` shows the announced seal (`e0900da36efbb9fd` for the v1.6 release). During a run, `ros2 node list` shows no `sparkx_referee_bridge`. If the referee refuses to start, section 10 |
+| 2026-12-12 | rules v1.6, decided by the organisers | Four changes. (1) Leaderboard: a world counts with the **average** of all official runs, every team needs the same number of runs, a team with fewer is INCOMPLETE; `run --repeat N` makes the runs. (2) A failed report gets one answer (`NO_SURVIVOR_IN_RANGE`) for "nobody in range", "view blocked" and "position off"; the real reason is in `reports.jsonl` → `reason`. (3) A clue's search area may jump once (was 3 times) and "seen" is a clear view within 60 m (was 30 m). (4) Team software is held to 6 CPU cores. | Sections 8, 9c item 9 and 9e. Tell teams only what the referee told them: never pass on a `reason` during the event. |
+| 2026-12-12 | CPU use of honest teams, measured on the evaluation laptop (20 threads) | The organisers' reference solution used 1.8 cores on average and 2.8 in its busiest 10 s while the simulation ran at 0.64x real time: 2.7 and 4.4 at real-time speed. A team with an ONNX detector used 3.0 and 3.3 at 0.80x: 3.7 and 4.1 at real-time speed. Simulator + referee need about 2 cores. The tool's own record (`host.json`) agreed with an independent sampler to 0.06 cores. | `team_cpus` is 6 (RULES §6): about twice the reference's average and above every honest peak. Do not change it for scored runs. |
+| 2026-12-12 | the largest map the referee accepts (4000 x 4000 cells) | Scoring it needed 1.3 GB on top of the simulator, enough to get the referee killed on a small machine, and then the run has no `summary.json`. Scoring now works in bands of rows: 81 MB, five times faster, and the same score to the last digit on 43 saved maps of real runs and 16 test maps. Checked live: a 16-million-cell map was handed in, scored and saved; simulator + referee peaked at 2.0 GB. | Nothing to do. If a run still ends without `summary.json`, use section 9e: it is not automatically a machine problem. |
+| 2026-12-12 | practice mode on a team's own machine | At start-up the referee sometimes printed `private-topic endpoint seen: _NODE_NAME_UNKNOWN_ ...` warnings about the organisers' own simulator bridge (a discovery effect; it never touched a score). It now prints an information line that says this is normal at start-up. | If a team asks about that old warning: harmless. |
+| 2026-12-12 | reading a team's "model loaded" line (section 9d) | A stack's start-up line said `model=none` although its trained model was loaded and filtering detections: the line reported a different, optional model. | Do not judge "model not loaded" from one log line. Confirm with `host.json` → `model_check` and with what the model does in `team.log` (counts of accepted and rejected detections). |
 
 ## Updating
 

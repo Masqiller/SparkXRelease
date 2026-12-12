@@ -18,7 +18,10 @@ ARGS = {'world': 'practice_small_day', 'world_dir': '', 'team_name': 'team', 'au
         'log_dir': '~/sparkx_logs', 'hide_survivor_total': 'false', 'time_limit_s': '0.0',
         # lock-down (docs/HOSTING.md)
         'competition': 'false', 'require_integrity': 'false', 'violation_policy': '', 'stack_root': '',
-        'trusted_nodes': '', 'dashboard_token': ''}
+        'trusted_nodes': '', 'dashboard_token': '',
+        # ground truth in / gated drive out: 'auto' = Gazebo transport, off the ROS graph (falls back to the ROS bridge
+        # topics in practice only), 'gz' = Gazebo transport or refuse to start, 'ros' = the bridge topics (practice only)
+        'private_link': 'auto'}
 
 
 def generate_launch_description():

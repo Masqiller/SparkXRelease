@@ -10,6 +10,6 @@ string FAILED="FAILED"                       # searched without success / unreac
 string hint_id
 string status
 string matched_object_id          # SemanticObject.id of the matched landmark
-geometry_msgs/Point search_center # map frame
+geometry_msgs/Point search_center # map frame (= start pose). RULES section 2: radius <= 8 m, centre moved at most once
 float32 search_radius_m
 string note

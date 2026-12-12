@@ -216,13 +216,30 @@ A submission with anything outside the four files and `models/` is rejected befo
 
 ## 7. Things that cost points in practice
 
-- A rejected rescue report costs 25: stop fully for 2 s, be within 2 m with a clear view, and
-  report a position that is right to 1 m. Reporting a mannequin is a rejected report.
+- A rejected rescue report costs 25, and from the 4th one on 50 each (v1.5): stop fully for 2 s, be
+  within 2 m with a clear view, and report a position that is right to 1 m. Reporting a mannequin is
+  a rejected report. Since v1.6 the referee does not say which of the three was wrong (one answer,
+  `NO_SURVIVOR_IN_RANGE`): be sure of all three before you report.
 - **Report window.** From the moment the rover is within 2 m of a person with a clear view, the
-  rescue has to be confirmed within 10 s, or it costs 20 (once per person). Get ready outside the
-  zone: face the person, then drive in, stop, wait 2 s, report.
+  rescue has to be confirmed within 10 s of time in the zone, or it costs 20 (once per person,
+  charged at the end of the mission). Only time inside counts; it starts again after 30 s away.
+  Get ready outside the zone: face the person, then drive in, stop, wait 2 s, report.
 - **Idle limit.** Every full 60 s in which the rover does not move 0.5 m costs 10. A rover that
   is stuck has to notice and get itself out.
-- Touching a survivor costs 50, each collision 10, each second next to a fire 2 plus health.
+- Touching a person or a mannequin costs 50; a collision costs 10, and 10 more for every 10 s it
+  lasts (at most 50 per contact); each second next to a fire costs 2 plus health.
 - The return bonus (100) needs `EndMission` called inside the 3 m base zone before time runs out.
 - Your `map` frame must start at the start pose, or the map score is computed against the wrong place.
+- Hand in a SLAM map (free space right up to the walls), not a Nav2 costmap or an inflated grid:
+  free space that stops short of the walls makes the walls look unseen and the map score collapses.
+- Clue search areas are read in the start frame (v1.5), so SLAM drift counts: use a radius that
+  covers your drift (up to 8 m). The +50 for a clue-led rescue is added at the end of the mission.
+  Publish the area before you drive towards it (it must be there before the rover can see the
+  person from within 60 m), and move its centre at most once: a second jump of more than 3 m
+  forfeits the +50 (v1.6).
+- The leaderboard uses the **average** of all your official runs on a world (v1.6), not the best
+  one: code that works every time beats code that is brilliant once.
+- Your stack has a CPU limit (v1.6: 6 cores unless announced otherwise, about twice what the
+  reference solution uses). Do not start more threads than that; extra threads only slow you down.
+- In the object list, the first object you list at a landmark decides it: give the colour and,
+  for a sign, its text only when you are sure; a wrong one counts as a false object.

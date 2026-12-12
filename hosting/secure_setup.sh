@@ -73,6 +73,7 @@ table inet sparkx {
     meta skuid $TUID oifname != "lo" drop                      # nothing leaves this machine
     meta skuid $TUID meta l4proto tcp drop                     # no TCP: dashboard, panel, simulator transport
     meta skuid $TUID udp dport { 10317, 10318 } drop           # no simulator discovery
+    meta skuid $TUID udp dport { 53, 5353, 5355 } drop         # no DNS / mDNS / LLMNR: the local resolver would carry it off the machine
   }
 }
 EOF

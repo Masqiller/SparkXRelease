@@ -1,6 +1,6 @@
 {
  "team_memory": "8G",
- "team_cpus": 8,
+ "team_cpus": 6,
  "org_memory": "",
  "textures": "full",
  "sandbox": "on",

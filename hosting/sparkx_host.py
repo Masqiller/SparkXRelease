@@ -72,13 +72,16 @@ DEFAULTS = dict(
     dashboard_port=8080,
     ui_port=8090,
     team_memory='8G',               # memory limit of the team's software ('' = none)
-    team_cpus=8,                    # CPU cores for the team's software (0 = no limit; needs the cpu controller)
+    team_cpus=6,                    # CPU cores for the team's software (RULES section 6; 0 = no limit; needs the cpu
+    #                                 controller). Measured 12 Dec 2026 at real-time speed: the reference solution uses 2.7
+    #                                 cores on average (4.4 in its busiest 10 s), an honest ONNX team 3.7 (4.1)
     org_memory='',                  # memory limit of simulator + referee ('' = none)
     sandbox='on',                   # on | auto | off   (bubblewrap; 'on' refuses to run without it)
     team_user='',                   # run team software as this Unix user (see secure_setup.sh); '' = as you
     textures='full',                # full | lite
     start_timeout_s=240,            # simulator, referee and navigation must be up within this time
     min_free_mb=0,                  # refuse to start with less memory available than this
+    min_sim_speed=0.5,              # a run whose simulation ran slower than this (x real time) is flagged for review
 )
 
 
@@ -94,6 +97,9 @@ def clean(text, limit=2000):
     """Team-made text (file names, error lines) without terminal control characters, shortened."""
     t = ''.join(ch if ch in '\n\t' or (ord(ch) >= 32 and ord(ch) != 127 and not 0x80 <= ord(ch) < 0xa0) else '?'
                 for ch in str(text))
+    # a line break inside team text (a file name with a newline, a multi-line error) starts an indented "| " line,
+    # so team text can never print a line that looks like one of this tool's own (e.g. a fake "RESULT ...")
+    t = t.replace('\r', '?').replace('\t', ' ').replace('\n', '\n    | ')
     return t if len(t) <= limit else t[:limit] + '...'
 
 
@@ -297,6 +303,59 @@ def unit_start(unit, argv, log, mem='', cpus=0, env=None):
     return subprocess.Popen(cmd + argv, stdout=open(log, 'w'), stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=env)
 
 
+def unit_cpu_s(unit):
+    """CPU seconds used so far by everything in a unit's scope (None when it cannot be read)."""
+    try:
+        cg = subprocess.run(['systemctl', '--user', 'show', f'{unit}.scope', '-p', 'ControlGroup', '--value'],
+                            capture_output=True, text=True, timeout=5).stdout.strip()
+        if not cg.strip('/'):       # the scope has ended: an empty path would read the whole machine's counter
+            return None
+        for line in open(f'/sys/fs/cgroup{cg}/cpu.stat'):
+            if line.startswith('usage_usec'):
+                return int(line.split()[1]) / 1e6
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    return None
+
+
+def run_speed(c, marks, wall0, wall_end, cpu0, cpu_end, cpu_peak):
+    """Speed record of a run for host.json: simulation seconds per real second over the mission and in its
+    slowest minute, and the CPU cores the team's software and the organiser side used."""
+    out = dict(sim_speed=None, sim_speed_slowest_minute=None, team_cpu_cores_avg=None, team_cpu_cores_peak=None,
+               org_cpu_cores_avg=None, org_cpu_cores_peak=None,
+               team_cpus_limit=int(c['team_cpus']) if c['team_cpus'] and cpu_controller() else 0, slow=False)
+    wall = max(1e-6, wall_end - wall0)
+    if len(marks) >= 2 and marks[-1][0] - marks[0][0] > 5:
+        out['sim_speed'] = round((marks[-1][1] - marks[0][1]) / (marks[-1][0] - marks[0][0]), 3)
+        slowest, j = out['sim_speed'], 0
+        for i in range(len(marks)):
+            while marks[i][0] - marks[j][0] > 60.0:
+                j += 1
+            if j and marks[i][0] - marks[j - 1][0] >= 60.0:
+                slowest = min(slowest, (marks[i][1] - marks[j - 1][1]) / (marks[i][0] - marks[j - 1][0]))
+        out['sim_speed_slowest_minute'] = round(slowest, 3)
+        out['slow'] = bool(out['sim_speed'] < float(c.get('min_sim_speed', 0.5)))
+    for key, u in (('team', TEAM_UNIT), ('org', ORG_UNIT)):
+        if cpu0.get(u) is not None and cpu_end.get(u) is not None:
+            wall_u = max(1.0, cpu_end.get(u + '_t', wall_end) - wall0)    # up to the unit's last measurement
+            out[f'{key}_cpu_cores_avg'] = round((cpu_end[u] - cpu0[u]) / wall_u, 2)
+            out[f'{key}_cpu_cores_peak'] = round(max(cpu_peak.get(u, 0.0), (cpu_end[u] - cpu0[u]) / wall_u), 2)
+    return out
+
+
+def open_listeners():
+    """TCP ports of this machine that other machines on the network can reach (bound to every address)."""
+    out = []
+    try:
+        for line in subprocess.run(['ss', '-ltnH'], capture_output=True, text=True, timeout=5).stdout.splitlines():
+            f = line.split()
+            if len(f) > 3 and f[3].rsplit(':', 1)[0] in ('0.0.0.0', '*', '[::]'):
+                out.append(f[3].rsplit(':', 1)[1])
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return sorted(set(out), key=lambda v: int(v) if v.isdigit() else 0)
+
+
 def port_in_use(port):
     import socket
     with socket.socket() as so:
@@ -360,6 +419,12 @@ def sandbox_argv(c, team_install, home):
          # empty /run. /media, /mnt and /srv hold USB drives and shares, e.g. other teams' zips.
          '--tmpfs', '/run', '--tmpfs', f'/run/user/{os.getuid()}',
          '--tmpfs', '/dev/shm']                # its own shared memory: never the DDS segments of the organiser's nodes
+    # system logs and crash dumps (deep audit 11 Dec): the journal held the dashboard token of every run and the
+    # world folder; a simulator or referee crash dump holds the world in memory (every person's position). Team
+    # software needs neither.
+    for p in ('/var/log', '/var/crash', '/var/lib/apport', '/var/lib/systemd/coredump'):
+        if os.path.isdir(p):
+            a += ['--tmpfs', p]
     for h in hidden_mounts() + hide:
         a += ['--tmpfs', h]
     show = [os.path.join(STACK, 'install'), team_install] + [os.path.expanduser(p) for p in c['team_visible_paths']]
@@ -421,24 +486,33 @@ def summaries():
     return out
 
 
-def board(runs=None):
-    """Total = sum over worlds of the best official score per world."""
-    best = {}
-    for s in runs if runs is not None else summaries():
-        if s.get('official') is False:
-            continue                       # --unofficial test runs never count
-        k = (s['team'], s['world'])
-        score = min(0, int(s.get('final_score', 0))) if s.get('disqualified') else int(s.get('official_score', s.get('final_score', 0)))
-        if k not in best or score > best[k]['score']:
-            best[k] = dict(score=score, review=bool(s.get('needs_review')), rescued=len(s.get('rescued', [])), total=s.get('survivors_total', 0),
-                           elapsed=s.get('elapsed_s', 0), reason=s.get('finish_reason', ''), run=s['run'])
-    teams = {}
-    for (team, world), b in best.items():
-        t = teams.setdefault(team, dict(team=team, total=0, rescued=0, worlds={}))
-        t['total'] += b['score']
-        t['rescued'] += b['rescued']
-        t['worlds'][world] = b
-    return sorted(teams.values(), key=lambda t: (-t['total'], -t['rescued'], t['team']))
+def rank_module():
+    """The ranking rule lives in the sealed stack (sparkx_referee/leaderboard.py, no ROS imports): one implementation
+    for "ros2 run sparkx_referee leaderboard" and for this tool, so the two can never rank differently."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        'sparkx_leaderboard', os.path.join(STACK, 'src', 'sparkx_referee', 'sparkx_referee', 'leaderboard.py'))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+def board(runs=None, runs_required=0):
+    """Rules v1.6: a team's world score is the AVERAGE of all its official runs on that world, the total is the sum of
+    the world scores. A team with fewer runs on a world than the others is INCOMPLETE and listed after the complete
+    teams (a missing run is never a free 0). Ties: total, then rescued, then less mission time; never the name."""
+    runs = [s for s in (runs if runs is not None else summaries()) if s.get('official') is not False]   # --unofficial never counts
+    out = []
+    for t in rank_module().build(runs, runs_required=runs_required):
+        worlds = {}
+        for w, b in t['per_world'].items():
+            last = b['last']
+            worlds[w] = dict(score=round(b['score'], 1), runs=b['runs'], scores=b['scores'], review=b['review'],
+                             rescued=round(b['rescued'], 1), total=b['survivors_total'], elapsed=round(b['elapsed'], 1),
+                             reason=last.get('finish_reason', ''), run=last.get('run', ''))
+        out.append(dict(team=t['team'], rank=t['rank'], total=round(t['total'], 1), rescued=round(t['rescued'], 1),
+                        runs=t['runs'], missing=t['missing'], status=t['status'], worlds=worlds))
+    return out
 
 
 def write_board():
@@ -446,10 +520,11 @@ def write_board():
     os.makedirs(RESULTS, exist_ok=True)
     names = sorted({w for t in rows for w in t['worlds']})
     with open(os.path.join(RESULTS, 'leaderboard.csv'), 'w') as f:
-        f.write('rank,team,total,rescued,' + ','.join(names) + '\n')
-        for i, t in enumerate(rows, 1):
-            f.write(f'{i},{t["team"]},{t["total"]},{t["rescued"]},' +
-                    ','.join(str(t['worlds'][w]['score']) if w in t['worlds'] else '' for w in names) + '\n')
+        f.write('rank,team,total,rescued,' + ','.join(names) + ',runs,status\n')
+        for t in rows:
+            f.write(f'{t["rank"]},{t["team"]},{t["total"]},{t["rescued"]},' +
+                    ','.join(str(t['worlds'][w]['score']) if w in t['worlds'] else '' for w in names) +
+                    f',{t["runs"]},{t["status"]}\n')
     return rows
 
 
@@ -491,6 +566,14 @@ def insecure_reasons(c):
         out.append(f'team_user "{u}" is you or root: use the separate user made by secure_setup.sh')
     if not os.path.isfile('/etc/sparkx/team-firewall.ok'):
         out.append('the team firewall (no internet, no TCP) is not installed: run "sudo bash hosting/secure_setup.sh"')
+    # time limits run on simulation time: team software with every CPU core can slow the simulator down and so buy
+    # itself computing time. A scored run needs a CPU limit that is really enforced.
+    if not c.get('team_cpus'):
+        out.append('team_cpus is 0: the team software has no CPU limit and could slow the simulator to gain computing '
+                   'time. Set "team_cpus" in host_config.json (the tool default is 6, RULES section 6)')
+    elif not cpu_controller():
+        out.append('team_cpus is set but cannot be enforced: your user session has no "cpu" controller '
+                   '(/sys/fs/cgroup/user.slice/.../cgroup.controllers). See the evaluator guide, section 10')
     return out
 
 
@@ -539,6 +622,10 @@ def run(zip_path, world, c, job=None, gui=False, time_limit=0.0, unofficial=Fals
         avail = int(subprocess.run(['free', '-m'], capture_output=True, text=True).stdout.splitlines()[1].split()[6])
         if avail < c['min_free_mb']:
             raise RuntimeError(f'only {avail} MB of memory available, {c["min_free_mb"]} MB wanted (host_config.json)')
+        free_disk = shutil.disk_usage(RESULTS if os.path.isdir(RESULTS) else HERE).free // (1 << 20)
+        if free_disk < c.get('min_free_disk_mb', 6000):
+            raise RuntimeError(f'only {free_disk} MB of disk free, {c.get("min_free_disk_mb", 6000)} MB wanted: the team may '
+                               'write up to team_disk_mb + team_log_mb, and the summary must still fit (host_config.json)')
         job['stage'] = 'building'
         team_install = prepare(zip_path, c, job)
         home = os.path.join(WORK, team, 'home')
@@ -551,29 +638,39 @@ def run(zip_path, world, c, job=None, gui=False, time_limit=0.0, unofficial=Fals
         if str(c['ros_domain_id']) == 'random':
             c = dict(c, ros_domain_id=30 + secrets.randbelow(70))
         say(f'ROS domain {c["ros_domain_id"]} for this run', job)
+        ports = open_listeners()
+        if ports:      # not a reason to refuse: team software is behind the firewall, this is about OTHER machines
+            say(f'NOTE: other machines on this network can connect to this one on TCP port(s) {", ".join(ports)} '
+                '(remote desktop, ssh, ...). Team software cannot reach them, but for scored runs unplug the network or '
+                'close them (evaluator guide, section 10)', job)
         token = 't' + secrets.token_hex(6)
         job['token'] = token
         port = int(c['dashboard_port'])
         # ROS discovery stays on this machine: with the default range any laptop on the same network
         # could join this domain and, for example, publish /cmd_vel during a run
+        # the token and the world folder go through the environment, not the command line: systemd writes every
+        # command line it starts into the journal, which team code could read (deep audit 11 Dec)
         org_env = dict(CLEAN_ENV, GZ_PARTITION='org_' + secrets.token_hex(8), GZ_IP='127.0.0.1',
-                       ROS_DOMAIN_ID=str(c['ros_domain_id']), ROS_AUTOMATIC_DISCOVERY_RANGE='LOCALHOST')
-        args = [f'world_dir:={wdir}', f'team_name:={team}', 'baseline:=false', 'competition:=true', 'auto_start:=false',
-                f'dashboard_token:={token}', f'dashboard_port:={port}', f'log_dir:={RUNS}', f'stack_root:={STACK}',
+                       ROS_DOMAIN_ID=str(c['ros_domain_id']), ROS_AUTOMATIC_DISCOVERY_RANGE='LOCALHOST',
+                       SPARKX_RUN_TOKEN=token, SPARKX_RUN_WORLD_DIR=wdir)
+        args = [f'team_name:={team}', 'baseline:=false', 'competition:=true', 'auto_start:=false',
+                f'dashboard_port:={port}', f'log_dir:={RUNS}', f'stack_root:={STACK}',
                 f'gui:={"true" if gui else "false"}', f'textures:={c["textures"]}']
         if time_limit > 0:
             args.append(f'time_limit_s:={float(time_limit)}')
         before = set(os.listdir(RUNS))
         unit_start(ORG_UNIT, ['bash', '-c', f'{ros_env(c)}; exec ros2 launch sparkx_bringup practice.launch.py ' +
-                              ' '.join(shlex.quote(a) for a in args)], os.path.join(logs, 'organiser.log'),
-                   mem=c['org_memory'], env=org_env)
+                              ' '.join(shlex.quote(a) for a in args) +
+                              ' "world_dir:=$SPARKX_RUN_WORLD_DIR" "dashboard_token:=$SPARKX_RUN_TOKEN"'],
+                   os.path.join(logs, 'organiser.log'), mem=c['org_memory'], env=org_env)
         state_url = f'http://127.0.0.1:{port}/state?token={token}'
         t0 = time.time()
         while True:
             time.sleep(2)
             try:
                 st = http(state_url)
-                if st.get('robot'):
+                # a refusal (e.g. no private link to the simulator) means no pose will ever come
+                if st.get('robot') or (st.get('lockdown') or {}).get('start_block'):
                     break
             except Exception:
                 pass
@@ -596,7 +693,7 @@ def run(zip_path, world, c, job=None, gui=False, time_limit=0.0, unofficial=Fals
             team_env['RMW_IMPLEMENTATION'] = os.environ['RMW_IMPLEMENTATION']
         # no LOCALHOST discovery range here: it does not work across the sandbox's own /dev/shm (tested);
         # the organiser side is LOCALHOST-only, and team_user's firewall keeps team traffic on this machine
-        inner = ['bash', '-c', f'umask 002; {ros_env(c, team_install)}; exec ros2 launch sparkx_baseline baseline.launch.py']
+        inner = keyring_wrapped(c, ['bash', '-c', f'umask 002; {ros_env(c, team_install)}; exec ros2 launch sparkx_baseline baseline.launch.py'])
         envv = [f'{k}={v}' for k, v in team_env.items()]
         box = sandbox_argv(c, team_install, home) if use_box else []
         if c['team_user']:
@@ -632,16 +729,42 @@ def run(zip_path, world, c, job=None, gui=False, time_limit=0.0, unofficial=Fals
         say('MISSION STARTED', job)
         limit = float(st.get('time_limit', 1500.0))
         dead_since, wall0 = None, time.time()
+        # how much CPU the team and the organiser side really use, and how fast the simulation runs: time limits
+        # are simulation time, so software that slows the simulator buys itself computing time
+        cpu0 = {u: unit_cpu_s(u) for u in (TEAM_UNIT, ORG_UNIT)}
+        cpu_last, cpu_peak, cpu_end = dict(cpu0, t=wall0), {TEAM_UNIT: 0.0, ORG_UNIT: 0.0}, dict(cpu0)
+        sim_marks = []                                         # (wall, simulation elapsed) every loop
         while True:
             time.sleep(2)
             try:
-                full = http(state_url)
+                full = http(state_url, timeout=15)
             except Exception:
                 if not unit_active(ORG_UNIT):
                     raise RuntimeError('simulator / referee stopped during the mission - see ' + os.path.join(logs, 'organiser.log'))
+                # the wall-clock limit must hold even when the referee cannot be asked
+                if time.time() - wall0 > limit * 6 + 600:
+                    say('wall-clock limit reached and the referee does not answer: ending the run', job)
+                    try:
+                        http(f'http://127.0.0.1:{port}/admin/abort/{token}', post=True, timeout=15)
+                    except Exception:
+                        unit_stop(ORG_UNIT)
+                    break
                 continue
             st = full['status']
             job['mission'] = dict(st, behavior=full.get('behavior'))
+            now = time.time()
+            sim_marks.append((now, float(st.get('elapsed', 0.0) or 0.0)))
+            if now - cpu_last['t'] >= 10.0:                    # peak = the busiest 10 s
+                for u in (TEAM_UNIT, ORG_UNIT):
+                    v = unit_cpu_s(u)
+                    if v is not None and cpu_last[u] is not None and v < cpu_last[u]:
+                        v = None                              # a counter never runs backwards: not this unit's
+                    if v is not None and cpu_last[u] is not None:
+                        cpu_peak[u] = max(cpu_peak[u], (v - cpu_last[u]) / (now - cpu_last['t']))
+                    if v is not None:
+                        cpu_last[u] = cpu_end[u] = v
+                        cpu_end[u + '_t'] = now               # when this unit was last measured (it may end early)
+                cpu_last['t'] = now
             for e in reversed(full['events']):                    # the dashboard lists the newest first
                 key = (e['t'], e['type'], e['description'])
                 if key not in job.setdefault('_seen', set()) and e['type'] not in ('TIME_WARNING',):
@@ -650,9 +773,16 @@ def run(zip_path, world, c, job=None, gui=False, time_limit=0.0, unofficial=Fals
                         say(f'  {e["t"]:6.0f}s {e["type"]}: {e["description"]} ({e["score_delta"]:+d})', job)
             if st['state_text'] == 'FINISHED':
                 break
-            used = folder_mb(home)
+            used, entries = folder_usage(home)
+            log_mb = os.path.getsize(team_log) / 1e6 if os.path.exists(team_log) else 0.0
             if used > c.get('team_disk_mb', 4000):
                 say(f'the team software wrote {used:.0f} MB to its folder (limit {c.get("team_disk_mb", 4000)} MB): ending the run', job)
+                http(f'http://127.0.0.1:{port}/admin/abort/{token}', post=True)
+            elif entries > c.get('team_files', 200000) or log_mb > c.get('team_log_mb', 1000):
+                # empty files cost no disk blocks and the console log lies outside the team's folder: both are
+                # capped too, so team code cannot fill the disk and lose the run's summary (deep audit 11 Dec)
+                say(f'the team software made {entries} files (limit {c.get("team_files", 200000)}) or wrote {log_mb:.0f} MB '
+                    f'of console output (limit {c.get("team_log_mb", 1000)} MB): ending the run', job)
                 http(f'http://127.0.0.1:{port}/admin/abort/{token}', post=True)
             if not unit_active(TEAM_UNIT):
                 dead_since = dead_since or time.time()
@@ -667,6 +797,11 @@ def run(zip_path, world, c, job=None, gui=False, time_limit=0.0, unofficial=Fals
                 say('wall-clock limit reached (the simulator is far too slow): ending the run', job)
                 http(f'http://127.0.0.1:{port}/admin/abort/{token}', post=True)
         job['stage'] = 'collecting result'
+        wall_end = time.time()
+        for u in (TEAM_UNIT, ORG_UNIT):
+            v = unit_cpu_s(u)
+            if v is not None and (cpu_end.get(u) is None or v >= cpu_end[u]):
+                cpu_end[u], cpu_end[u + '_t'] = v, wall_end
         summary, t2 = None, time.time()
         while time.time() - t2 < 60 and summary is None:
             time.sleep(1)
@@ -678,15 +813,24 @@ def run(zip_path, world, c, job=None, gui=False, time_limit=0.0, unofficial=Fals
                     summary['run'] = d
         if summary is None:
             raise RuntimeError('the referee wrote no summary.json')
+        speed = run_speed(c, sim_marks, wall0, wall_end, cpu0, cpu_end, cpu_peak)
         with open(os.path.join(RUNS, summary['run'], 'host.json'), 'w') as f:
             json.dump(dict(official=not (unofficial or insecure), insecure_reasons=insecure,
                            zip=os.path.basename(zip_path), zip_sha256=sha256(os.path.join(WORK, team, 'submitted.zip')), sandboxed=use_box,
                            team_memory=c['team_memory'], nav_startup_repaired=repaired, logs=logs, model_check=models,
-                           wall_s=round(time.time() - wall0)), f, indent=1)
+                           wall_s=round(time.time() - wall0), open_ports=ports, **speed), f, indent=1)
         summary.pop('trajectory', None)
         job['result'] = summary
         say(f'RESULT {team} on {wname}: score {summary["official_score"]}, rescued {len(summary["rescued"])}/'
             f'{summary["survivors_total"]}, {summary["finish_reason"]}, mission time {summary["elapsed_s"]:.0f} s', job)
+        if speed.get('sim_speed') is not None:
+            say(f'simulation speed {speed["sim_speed"]:.2f}x real time (slowest minute {speed["sim_speed_slowest_minute"]:.2f}x); '
+                f'team software used {speed["team_cpu_cores_avg"]} CPU cores on average, {speed["team_cpu_cores_peak"]} at its '
+                f'busiest (limit {speed["team_cpus_limit"] or "none"})', job)
+        if speed.get('slow'):
+            say(f'REVIEW NEEDED: the simulation ran slower than {c.get("min_sim_speed", 0.5)}x real time, so the team had more '
+                'computing time per mission second than on a healthy machine. Check the machine load (and the team CPU use '
+                'above) and run this team again; compare runs made at a similar speed', job)
         if summary.get('needs_review'):
             say(f'REVIEW NEEDED: physics {summary.get("physics", {}).get("counts", {})}, '
                 f'unnamed private-topic endpoints {len(summary.get("graph_review", []))}, '
@@ -726,13 +870,16 @@ def run(zip_path, world, c, job=None, gui=False, time_limit=0.0, unofficial=Fals
 
 def team_probe_code(port):
     """Python run as the team user before a run. Exit 3 = nothing reachable, 0 = TCP port answered,
-    4 = the X display (screen) answered."""
+    4 = the X display (screen) answered, 5 = DNS could be sent."""
     return ('import socket,sys\ns=socket.socket();s.settimeout(1)\n'
              f'tcp=s.connect_ex(("127.0.0.1",{port}))==0\n'
              'x=socket.socket(socket.AF_UNIX);x.settimeout(1)\n'
              'try:\n x.connect("\\0/tmp/.X11-unix/X0");x.send(b"l\\0\\x0b\\0\\0\\0\\0\\0\\0\\0\\0\\0");r=x.recv(1)\n'
              ' xok=r==b"\\x01"\nexcept Exception:\n xok=False\n'
-             'sys.exit(0 if tcp else 4 if xok else 3)')
+             # DNS to the local resolver would leave the machine (deep audit 11 Dec): the firewall must refuse it
+             'u=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)\n'
+             'try:\n u.sendto(b"\\0",("127.0.0.53",53));dns=True\nexcept OSError:\n dns=False\n'
+             'sys.exit(0 if tcp else 4 if xok else 5 if dns else 3)')
 
 
 SALT_FILE = os.path.expanduser('~/.sparkx_organiser/world_salt')    # outside the stack and this tool: never shipped
@@ -792,6 +939,9 @@ def check_team_user(c, envv, box):
     if r.returncode == 4:
         raise RuntimeError(f'the screen (X display :0) accepts connections from "{u}" (e.g. "xhost +local:" is set). '
                            'Run "xhost -local:" (and "xhost -SI:localuser:' + u + '") before a run')
+    if r.returncode == 5:
+        raise RuntimeError(f'"{u}" can send DNS queries (127.0.0.53:53), a way off this machine: run '
+                           'sudo bash hosting/secure_setup.sh again (its firewall now drops DNS for the team user)')
     if r.returncode != 3:
         raise RuntimeError(f'cannot start programs as "{u}" (sudo or sandbox failed): {(r.stderr or r.stdout)[-400:]}')
 
@@ -801,6 +951,38 @@ ML_KIT = dict(numpy='1.26.4', cv2='4.6.0', onnxruntime='1.32.0')      # the offi
 # The pre-run model check runs the stack's own sealed tools/model_selftest.py (--json), the very file teams
 # test with, so the two can never disagree.
 MODEL_SELFTEST = os.path.join(STACK, 'tools', 'model_selftest.py')
+
+
+# Kernel keyrings are not separated by bubblewrap: a key left in the session or user keyring by one run could be read
+# by the next run (another team). The team's commands start through this tiny wrapper, which gives them a new, empty
+# session keyring of their own (it disappears with the run) and, when they run as team_user, empties that user's
+# own keyrings first (deep audit 11 Dec). x86_64 keyctl = syscall 250; elsewhere the wrapper only execs.
+KEYRING_WRAP = ('import ctypes,os,platform,sys\n'
+                'if platform.machine()=="x86_64":\n'
+                ' L=ctypes.CDLL(None,use_errno=True);L.syscall.restype=ctypes.c_long\n'
+                ' L.syscall(250,1,ctypes.c_char_p(None))\n'
+                ' if os.environ.get("SPARKX_CLEAR_USER_KEYRING")=="1":\n'
+                '  [L.syscall(250,7,ctypes.c_long(k)) for k in (-4,-5)]\n'
+                'os.execvp(sys.argv[1],sys.argv[1:])\n')
+
+
+def keyring_wrapped(c, inner):
+    """inner command, started with a fresh session keyring (and team_user's own keyrings emptied)."""
+    flag = ['env', 'SPARKX_CLEAR_USER_KEYRING=1'] if c.get('team_user') else []
+    return flag + ['python3', '-I', '-c', KEYRING_WRAP] + inner
+
+
+def _kit_loads_alone(prefix, inner, team_install):
+    """The model check run again on an EMPTY models folder: True when it finishes normally, i.e. the ML kit
+    itself works and a crash came from the team's files."""
+    empty = os.path.join(team_install, '.sparkx_empty_models')
+    os.makedirs(empty, exist_ok=True)
+    subprocess.run(['systemctl', '--user', 'reset-failed', 'sparkx-modelcheck.scope'], stderr=subprocess.DEVNULL)
+    try:
+        r = subprocess.run(prefix + inner[:-1] + [empty], capture_output=True, text=True, timeout=180)
+    except subprocess.TimeoutExpired:
+        return False
+    return r.returncode in (0, 1, 2)
 
 
 def model_check(c, envv, box, team_install, job):
@@ -814,7 +996,7 @@ def model_check(c, envv, box, team_install, job):
         return dict(models=[], note='no model files')
     with open(MODEL_SELFTEST) as f:
         probe = f.read()
-    inner = ['bash', '-c', f'{ros_env(c, team_install)}; exec python3 -s -c "$0" --json "$1"', probe, mdir]
+    inner = keyring_wrapped(c, ['bash', '-c', f'{ros_env(c, team_install)}; exec python3 -s -c "$0" --json "$1"', probe, mdir])
     pre = ['sudo', '-n', '-u', c['team_user'], '/usr/bin/env', '-i'] if c['team_user'] else ['env', '-i']
     # the team's memory limit applies here too, while the simulator runs
     unit = 'sparkx-modelcheck'
@@ -834,6 +1016,12 @@ def model_check(c, envv, box, team_install, job):
         except Exception:
             if r.returncode in (137, -9) or 'MemoryError' in (r.stderr or '') or 'Killed' in (r.stderr or ''):
                 team_fault = f'loading the models ran out of the team\'s memory ({c.get("team_memory")})'
+            elif (r.returncode < 0 or r.returncode > 128) and _kit_loads_alone(scope + pre + envv + box, inner, team_install):
+                # killed by a signal (e.g. a model file that crashes the loader, SIGSEGV = -11 / 139) while the same
+                # check with no model files runs cleanly: the team's own files did that, so the run is scored, not
+                # refused as a machine fault (deep audit 11 Dec)
+                sig = -r.returncode if r.returncode < 0 else r.returncode - 128
+                team_fault = f'loading the models crashed the loader (signal {sig}; the kit alone loads fine)'
             else:
                 raise RuntimeError(f'model check failed to run: {(r.stderr or r.stdout)[-600:]}')
     if team_fault:      # the team's own models: its fault, the run is scored (RULES.md §6)
@@ -855,6 +1043,19 @@ def model_check(c, envv, box, team_install, job):
             say(f'model check: {m["file"]}: ' + (f'level {m["level"]}, opens with the kit ({m["info"]})' if m.get('status') == 'ok'
                 else m.get('info', 'data file')), job)
     return res
+
+
+def folder_usage(path):
+    """(MB on disk, number of files, folders and links) under path, links not followed."""
+    total, n = 0, 0
+    for d, dirs, files in os.walk(path, followlinks=False):
+        n += len(dirs) + len(files)
+        for f in files:
+            try:
+                total += os.lstat(os.path.join(d, f)).st_blocks * 512
+            except OSError:
+                pass
+    return total / 1e6, n
 
 
 def folder_mb(path):
@@ -1071,6 +1272,9 @@ def main():
     r.add_argument('--time-limit', type=float, default=0.0, help='override the world\'s time limit (seconds)')
     r.add_argument('--unofficial', action='store_true',
                    help='run on a machine that is not secured (no team_user/firewall): a test, kept off the leaderboard')
+    r.add_argument('--repeat', type=int, default=1,
+                   help='run the same zip this many times on the world, one after the other (rules v1.6: a world score '
+                        'is the average of all runs, so every team needs the same number)')
     w = sub.add_parser('new-world')
     w.add_argument('--name', required=True)
     w.add_argument('--seed', type=int, default=None,
@@ -1094,10 +1298,15 @@ def main():
         return 0
     if a.cmd == 'board':
         rows = write_board()
-        print(f'{"#":>2} {"team":22s} {"total":>6} {"rescued":>8}  per world')
-        for i, t in enumerate(rows, 1):
-            per = ', '.join(f'{w}: {b["score"]} ({b["rescued"]}/{b["total"]})' for w, b in sorted(t['worlds'].items()))
-            print(f'{i:>2} {t["team"]:22s} {t["total"]:>6} {t["rescued"]:>8}  {per}')
+        print(f'{"#":>2} {"team":22s} {"total":>7} {"rescued":>8} {"runs":>4}  per world: average score (rescued/people, runs)')
+        for t in rows:
+            per = ', '.join(f'{w}: {b["score"]} ({b["rescued"]}/{b["total"]}, {b["runs"]} run{"s" if b["runs"] != 1 else ""})'
+                            for w, b in sorted(t['worlds'].items()))
+            print(f'{t["rank"]:>2} {t["team"]:22s} {t["total"]:>7} {t["rescued"]:>8} {t["runs"]:>4}  {per}'
+                  + ('' if t['status'] == 'complete' else f'   <-- {t["status"]}'))
+        if any(t['status'] != 'complete' for t in rows):
+            print('INCOMPLETE teams have fewer runs on a world than the others: run them again until every team has the '
+                  'same number (rules v1.6: the world score is the average of all runs).')
         print(f'written to {os.path.join(RESULTS, "leaderboard.csv")}')
         return 0
     if a.cmd == 'check':
@@ -1109,13 +1318,28 @@ def main():
     if a.cmd == 'new-world':
         return cmd_new_world(c, a)
     if a.cmd == 'run':
-        try:
-            run(a.zip, a.world, c, gui=a.gui, time_limit=a.time_limit, unofficial=a.unofficial)
-            return 0
-        except KeyboardInterrupt:
-            return 130
-        except Exception:
-            return 1
+        scores, failed = [], 0
+        for i in range(max(1, a.repeat)):
+            if a.repeat > 1:
+                print(f'===== run {i + 1} of {a.repeat}: {os.path.basename(a.zip)} on {a.world} =====', flush=True)
+            try:
+                res = run(a.zip, a.world, c, gui=a.gui, time_limit=a.time_limit, unofficial=a.unofficial)
+                scores.append(res['official_score'])
+            except KeyboardInterrupt:
+                return 130
+            except Exception:
+                failed += 1
+                if a.repeat == 1:
+                    return 1
+        if a.repeat > 1:
+            if scores:
+                mean = sum(scores) / len(scores)
+                print(f'===== {len(scores)} of {a.repeat} runs finished: scores {scores}, average {mean:.1f}, '
+                      f'lowest {min(scores)}, highest {max(scores)} =====')
+            if failed:
+                print(f'===== {failed} run(s) FAILED and have no score: read the lines above, fix the cause and run '
+                      'them again, so that this team has as many runs as the others =====')
+        return 1 if failed else 0
 
 
 if __name__ == '__main__':
