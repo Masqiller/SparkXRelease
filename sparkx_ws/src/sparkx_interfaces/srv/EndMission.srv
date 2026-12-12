@@ -1,5 +1,6 @@
 # /sparkx/mission/end — the team declares the mission complete.
-# The return-to-base bonus is awarded when the robot is inside the base zone and stationary.
+# The return-to-base bonus (+100) is awarded when the robot is inside the base zone (3 m radius) at this call
+# and at least one survivor has been rescued (docs/RULES.md section 3). It does not need to stand still.
 string reason                      # e.g. "COMPLETED", "LOW_TIME", "GIVE_UP"
 ---
 bool success

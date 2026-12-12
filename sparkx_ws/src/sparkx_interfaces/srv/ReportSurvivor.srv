@@ -9,8 +9,12 @@
 #     The referee evaluates this robot-relative (drift free): the estimate is expressed
 #     relative to the team's own map->base_link transform at the report time.
 # Rejected reports (except MISSION_NOT_RUNNING, RATE_LIMITED, INVALID_REQUEST) are penalized.
-# Report window: once conditions 3 and 4 hold, the rescue must be confirmed within
-# GetMissionInfo.report_window_s seconds (LATE_REPORT penalty otherwise, once per survivor).
+# Since rules v1.6 a report that fails condition 3, 4 or 5 gets ONE answer: result_code NO_SURVIVOR_IN_RANGE and one
+# fixed message, whichever of the three failed. NO_LINE_OF_SIGHT and POSITION_MISMATCH are no longer sent (the
+# constants stay so that existing code keeps building).
+# Report window: while conditions 3 and 4 hold, a clock runs; the rescue must be confirmed within
+# GetMissionInfo.report_window_s seconds of time in that zone (LATE_REPORT penalty otherwise, once per survivor,
+# charged at the end of the mission; only 30 s away from the person starts the clock again).
 
 uint8 CONFIRMED=0
 uint8 MISSION_NOT_RUNNING=1

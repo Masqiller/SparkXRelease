@@ -87,12 +87,19 @@ capabilities and runs the team code as an unprivileged user.
   (a missing manifest counts as not verified);
 - `violation_policy:=disqualify` — any node other than the referee and its bridge that subscribes
   to or publishes on `/sparkx/referee_private/*` ends the run as `DISQUALIFIED` within ~2 s;
+- the referee's private link (true pose and bumper in, speed-gated drive out) uses Gazebo transport
+  directly (`private_link`, since 11 Dec 2026). The ROS bridge of `/sparkx/referee_private/*` is not
+  started (`referee_bridge:=auto`), so in a competition run those topics do not exist on the ROS graph
+  that team software shares. The referee refuses to start if that link does not work. Gazebo transport
+  itself is closed to team software by the team user's firewall (`hosting/secure_setup.sh`). The
+  tripwire above stays in place as a second line of defence;
 - the unauthenticated `/sparkx/admin/*` ROS services are not created; pause, intervention and
   abort are done from the dashboard, which needs the token.
 
-Timing rules (v1.2): the referee raises `LATE_REPORT` (−20, once per survivor) when the rover stays
-within the rescue radius of a survivor, with a clear view, for more than 10 s without a confirmed
-rescue, and `IDLE` (−10) for every full 60 s without 0.5 m of movement. The values are in
+Timing rules (v1.2, v1.5): the referee charges `LATE_REPORT` (−20, once per survivor, at the end of the
+mission since v1.5) when the rover spends more than 10 s within the rescue radius of a survivor, with a
+clear view, without a confirmed rescue (only time inside counts; 30 s away resets it), and raises `IDLE`
+(−10) for every full 60 s without 0.5 m of movement. The values are in
 `sparkx_referee/rules.py` (`REPORT_WINDOW_S`, `IDLE_LIMIT_S`, `IDLE_MOVE_M`; 0 switches a rule off).
 Changing them changes a locked file: re-seal the stack and send teams the new release.
 
@@ -125,6 +132,7 @@ Team code is untrusted. Three things must be out of its reach: the answer files,
 | Reading `private/scenario.yaml` | world folders exist only on the organiser machine; nothing is mounted into the team container | by construction |
 | A submission carrying more than the four files | `sparkx_lock.py load` inside `Dockerfile.team`; the image build fails | **tested** (extra file, path traversal, symlink, code in `models/`, missing file, syntax error) |
 | Reading or writing `/sparkx/referee_private/*` over ROS | referee graph tripwire → `RULE_VIOLATION` → `DISQUALIFIED` | **tested** (subscriber, publisher, `ros2 topic echo`, a node impersonating the bridge, a node inside a team container) |
+| Reading the true pose, or driving around the speed gate, with a program that has no ROS node name | in competition the private data never travel on ROS (`private_link=gz`, no `sparkx_referee_bridge`); `summary.json` records `private_link` | **tested** 11 Dec 2026 (live run as the team user: no private topic on the graph; Gazebo transport read 0 messages and delivered 0 drive commands, even with the run's partition name known) |
 | Calling `/sparkx/admin/*` | services absent in competition mode | **tested** |
 | Viewing the dashboard from the team side | token required when not bound to loopback | **tested** |
 | Gazebo transport from the team container | `GZ_IP=127.0.0.1` on the organiser side **and** the team container on its own Docker network | **tested** with a probe topic, see below |
@@ -180,10 +188,15 @@ Each run writes `<log_dir>/<date>_<team>_<world>/`:
 ros2 run sparkx_referee leaderboard /secure/logs --csv results.csv --require-integrity --dq-voids-world
 ```
 
-Total = sum over worlds of the best run per world. A disqualified run counts 0;
-`--dq-voids-world` zeroes a world if *any* run on it was disqualified; `--require-integrity` also
-zeroes runs made on a modified or unverified stack. The table shows the worst integrity status and
-the number of disqualified runs per team.
+Total = sum over worlds of the **average of all runs** on that world (rules v1.6; before, it was
+the best run per world, and one lucky run decided). A disqualified run counts 0 in the average.
+Every team needs the same number of runs per world: `--runs N` sets that number (without it, the
+team with the most runs on a world sets it), and a team with fewer is listed as INCOMPLETE below
+the complete teams. Ties: total, then people rescued, then less mission time; equal teams share a
+rank. `--dq-voids-world` zeroes a world if *any* run on it was disqualified; `--require-integrity`
+also zeroes runs made on a modified or unverified stack. The table shows the worst integrity status
+and the number of disqualified runs per team. A run that failed because of the machine must be
+removed from the log folder (keep it elsewhere) and repeated, so that it does not count as a run.
 
 ## 6. Docker
 

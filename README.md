@@ -42,21 +42,35 @@ tuned to the practice worlds will not do well. Build something that works on any
 
 ## 2. The rules in one minute
 
-Full rules: [`sparkx_ws/docs/RULES.md`](sparkx_ws/docs/RULES.md) (v1.4). The ones that matter most:
+Full rules: [`sparkx_ws/docs/RULES.md`](sparkx_ws/docs/RULES.md) (v1.6). The ones that matter most:
 
-> **New in v1.4:** the clue +50 needs your `/team/clues` search area (radius at most 8 m, at most 3
-> centre jumps) around the person before the rover could see them; the map score also checks your walls
-> and that "free" is drivable ground; false objects in the record cost in full; collisions count per
-> obstacle element; the referee flags motion the platform cannot produce. See `sparkx_ws/docs/RULES.md`.
+> **New in v1.5 and v1.6** (pull the repository and rebuild; your four files need no change to keep running):
+>
+> - **Clue +50:** your `/team/clues` search area (radius at most 8 m, read in the start frame) must be
+>   around the person before the rover could see them (clear view within 60 m). Its centre may move
+>   only once. The +50 is paid at the end of the mission.
+> - **Rejected report:** −25, and −50 from the 4th one on. The reply no longer says why: "nobody within
+>   2 m", "view blocked" and "position more than 1 m off" all come back as `NO_SURVIVOR_IN_RANGE`.
+> - **Late report (−20):** counts only time inside the 2 m zone and is charged at the end.
+> - **Collision:** −10 when a contact starts and for every 10 s it lasts, at most −50 per contact.
+>   Touching a mannequin costs the same as touching a person (−50).
+> - **Map:** only cells the rover could have sensed from its real path count.
+> - **Leaderboard:** every team gets the same number of runs per world, and a world counts with the
+>   **average** of those runs, not the best one.
+> - **CPU limit:** your stack may use 6 CPU cores (about twice what the reference solution uses).
+>
+> v1.4 already brought: the map score checks your walls and that "free" is drivable ground; false
+> objects in the record cost in full; the referee flags motion the platform cannot produce.
+> See `sparkx_ws/docs/RULES.md`.
 
 | | |
 |---|---|
 | **Confirmed rescue** | +100 (+ up to 20 for position accuracy, + 50 if your published clue search area led you there) |
 | **To be confirmed** | rover within **2 m** of the person, clear line of sight, **stopped for 2 s**, reported position within **1 m** |
-| **Report window** | once you are within 2 m with a clear view, the rescue must be confirmed within **10 s**, or −20 |
+| **Report window** | once you are within 2 m with a clear view, the rescue must be confirmed within **10 s** of time in that zone, or −20 (charged at the end) |
 | **Return** | `EndMission` inside the 3 m base zone: +100. All rescued *and* home: +5 per full minute left |
 | **Map & record** | up to +100 for map quality, up to +50 for the semantic record (landmarks, survivors) |
-| **Penalties** | rejected report −25 · collision −10 · touching a survivor −50 · fire −2/s · 60 s without moving 0.5 m −10 · roll-over −100 and the run ends |
+| **Penalties** | rejected report −25 (−50 from the 4th) · collision −10 per 10 s of contact (at most −50) · touching a person or a mannequin −50 · fire −2/s · 60 s without moving 0.5 m −10 · roll-over −100 and the run ends |
 | **Disqualified** | touching `/sparkx/referee_private/*` topics, talking to Gazebo directly, reading ground truth from files, any human input during the run |
 
 The final ranking also weighs navigation quality, your trained model, ROS integration, robustness
@@ -154,10 +168,10 @@ Work in this order. Each step is worth points on its own.
 | Step | What to build | Why |
 |---|---|---|
 | 1 | Explore the whole block and come home. End the mission inside the base zone before the time runs out | map score, return bonus, and the basis for everything else |
-| 2 | Detect people. Combine the thermal camera (kelvin = pixel × 0.01) with shape and depth, so mannequins and hot objects are rejected. Train your model here | no rescue without detection; false reports cost 25 each |
+| 2 | Detect people. Combine the thermal camera (kelvin = pixel × 0.01) with shape and depth, so mannequins and hot objects are rejected. Train your model here | no rescue without detection; false reports cost 25 each, 50 from the 4th |
 | 3 | Approach and rescue. Plan a stand-off point outside 2 m, face the person, roll in, stop 2 s, report | the 10 s report window and the 1 m accuracy limit |
 | 4 | Semantic memory. Merge repeated detections into single objects; keep landmarks and survivors | semantic score; no duplicate reports |
-| 5 | Markers and clues. Read the ArUco markers (`DICT_4X4_100`), remember where they are, and turn each clue into a search area | the people you cannot see from the streets, and +50 each |
+| 5 | Markers and clues. Read the ArUco markers (`DICT_4X4_100`), remember where they are, and turn each clue into a search area | the people you cannot see from the streets, and +50 each (paid at the end) |
 | 6 | Robustness: smoky and dusk lighting, blocked streets, aftershocks, getting unstuck, keeping time to return | the secret worlds will test all of it |
 
 Two facts that shape a good search: the LiDAR maps walls out to 30 m, but a person shows up in the
@@ -200,7 +214,8 @@ python3 tools/sparkx_lock.py pack <team_name>      # -> <team_name>_submission.z
 `pack` checks the four files compile and that `models/` holds only data (no code, no sub-folders,
 ≤ 500 MB per file, ≤ 1.5 GB in total). Run `python3 tools/model_selftest.py` too: it opens every model
 exactly as the evaluation does. Upload the zip to the folder the organisers give you. The
-file name is your team name on the leaderboard. Your software then runs on the organisers' machine,
+file name is your team name on the leaderboard (each world counts with the average of all your
+runs on it). Your software then runs on the organisers' machine,
 on worlds you have not seen, without network access and with an 8 GB memory limit. It cannot read
 files outside your own package.
 
@@ -224,7 +239,7 @@ Only the organisers' run of your zip counts. You are **disqualified on that worl
 | Document | Read it for |
 |---|---|
 | [`docs/TEAM_GUIDE.md`](sparkx_ws/docs/TEAM_GUIDE.md) | what each of your files must do, training a model, practising, handing in |
-| [`docs/RULES.md`](sparkx_ws/docs/RULES.md) | the complete rules and scoring (v1.4) |
+| [`docs/RULES.md`](sparkx_ws/docs/RULES.md) | the complete rules and scoring (v1.6) |
 | [`docs/INTERFACES.md`](sparkx_ws/docs/INTERFACES.md) | every topic, service and message you can use |
 | [`sparkx_ws/README.md`](sparkx_ws/README.md) | the stack: packages, robot and sensors, worlds |
 | [`docs/HOSTING.md`](sparkx_ws/docs/HOSTING.md) | how the organisers run your submission |
@@ -236,7 +251,7 @@ Only the organisers' run of your zip counts. You are **disqualified on that worl
 | `stack integrity` is not OK | You changed a locked file. `python3 tools/sparkx_lock.py verify` lists which ones. Restore them with `git checkout -- <file>` |
 | The simulator is slow or gets killed | Close other programs, use `textures:=lite`, run headless, one simulation at a time |
 | The rover does not move | Commands pass only while the mission is RUNNING, and a command older than 0.5 s stops the rover. Check the dashboard |
-| A report is rejected | The `ReportSurvivor` reply says why (`NOT_STOPPED`, `NO_SURVIVOR_IN_RANGE`, `NO_LINE_OF_SIGHT`, `POSITION_MISMATCH`, …) |
+| A report is rejected | The `ReportSurvivor` reply says `NOT_STOPPED`, `ALREADY_RESCUED` or `RATE_LIMITED`; anything else is `NO_SURVIVOR_IN_RANGE` (nobody within 2 m, view blocked, or position more than 1 m off: since v1.6 the referee does not say which). In a practice run on your own machine, `~/sparkx_logs/<run>/reports.jsonl` shows the real `reason` |
 | The map score is low | Your `map` frame must start at the start pose. Do not reset or move it |
 
 **Updates.** When this repository is updated, `git pull`. The stack fingerprint printed by

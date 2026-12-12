@@ -31,9 +31,9 @@ HOW THE ROVER MOVES
 
 RULES YOUR DECISIONS HAVE TO RESPECT (docs/RULES.md has all of them)
     * A rescue is confirmed only if the rover has stood still for 2 s, is within 2.0 m of the person,
-      has a clear view of them and reports their position to within 1 m. A rejected report costs 25.
+      has a clear view of them and reports their position to within 1 m. A rejected report costs 25 (50 from the 4th).
     * REPORT WINDOW: once the rover is within 2.0 m of a person with a clear view, the rescue must be
-      confirmed within 10 s. Staying longer without a confirmed rescue costs 20 (once per person).
+      confirmed within 10 s of time in that zone, or it costs 20 (once per person, charged at the end).
     * IDLE LIMIT: every full 60 s in which the rover does not move 0.5 m costs 10.
     * The run ends at the time limit. The return bonus needs EndMission called inside the base zone.
 
@@ -105,8 +105,8 @@ class Mission(Node):
         self.status = msg
 
     def on_event(self, msg):
-        """Everything the referee decides arrives here, e.g. RESCUE_CONFIRMED, RESCUE_REJECTED,
-        LATE_REPORT, IDLE, COLLISION, AFTERSHOCK (a street may now be blocked), TIME_WARNING."""
+        """Everything the referee decides arrives here, e.g. RESCUE_CONFIRMED, RESCUE_REJECTED, IDLE, COLLISION,
+        AFTERSHOCK (a street may now be blocked), TIME_WARNING; at the end CLUE_BONUS, LATE_REPORT and the map points."""
         self.get_logger().info(f'referee event {msg.type}: {msg.description} ({msg.score_delta:+d})')
 
     def on_hint(self, hint):
@@ -152,8 +152,8 @@ class Mission(Node):
     def on_report(self, future):
         self.busy = False
         res = future.result()
-        # res.success, res.result_code (ReportSurvivor.Request.CONFIRMED, NOT_STOPPED, NO_SURVIVOR_IN_RANGE,
-        # NO_LINE_OF_SIGHT, POSITION_MISMATCH, ALREADY_RESCUED, RATE_LIMITED ...), res.survivor_id,
+        # res.success, res.result_code (ReportSurvivor.Request.CONFIRMED, NOT_STOPPED, NO_SURVIVOR_IN_RANGE: since v1.6
+        # also for "view blocked" and "position off", ALREADY_RESCUED, RATE_LIMITED ...), res.survivor_id,
         # res.score_delta, res.hints (the clues this rescue released; they also arrive in on_hint)
         self.get_logger().info(f'report answered: {res.message} ({res.score_delta:+d})')
         # TODO: remember the rescue, or decide what to do about a rejection

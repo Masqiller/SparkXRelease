@@ -1,5 +1,9 @@
 """SparkX referee / mission server (organizer side).
 
+Private link (ground truth in, gated drive out). Since 11 Dec 2026 it is Gazebo transport, read
+directly in this process, so the ground truth never travels on the ROS graph that team software shares:
+  gz /sparkx/gt/odometry (in), gz /sparkx/robot/bumper (in), gz /sparkx/robot/cmd_vel (out, gated team commands).
+Only when the Gazebo Python bindings are missing (practice, private_link:=auto) does it fall back to the old ROS bridge:
 Subscribes (private):  /sparkx/referee_private/gt_odom, /sparkx/referee_private/bumper
 Publishes  (private):  /sparkx/referee_private/cmd_vel  (gated team commands)
 Team API:  /cmd_vel (in), /sparkx/mission/{status,events,hints} (out),
@@ -17,6 +21,7 @@ Lock-down (see docs/HOSTING.md):
   * competition:=true turns both on and removes the unauthenticated ROS admin services (the
     dashboard with its admin token stays).
 """
+import collections
 import json
 import math
 import os
@@ -54,6 +59,74 @@ PRIVATE_ENDPOINTS = {
     ('sparkx_referee', 'subscribes', 'bumper'), (BRIDGE_NODE, 'publishes', 'gt_odom'),
     (BRIDGE_NODE, 'publishes', 'bumper'), (BRIDGE_NODE, 'subscribes', 'cmd_vel'),
 }
+
+
+# the simulator's own topics behind the private link (sparkx_ugv.urdf.xacro, bridge_referee.yaml)
+GZ_GT_ODOM, GZ_BUMPER, GZ_CMD_VEL = '/sparkx/gt/odometry', '/sparkx/robot/bumper', '/sparkx/robot/cmd_vel'
+
+
+class GzLink:
+    """The referee's private link to the simulator over Gazebo transport (deep audit 11 Dec 2026).
+
+    Before, ground truth and the gated drive went through a ROS bridge onto /sparkx/referee_private/*, in the same
+    ROS domain as the team software: a program with no node name could read the true pose (or drive around the
+    speed gate) and was only flagged for review. Here the referee reads and writes the simulator directly, so those
+    data never exist on the ROS graph. Gazebo transport is closed to the team user by secure_setup.sh (no TCP, no
+    discovery port) and, without it, by the run's secret GZ_PARTITION.
+
+    Gazebo delivers messages on its own threads. They are queued here and handled in the ROS executor (a guard
+    condition), so the referee keeps its single-threaded order: the same handlers as the ROS path, in arrival order.
+    """
+
+    def __init__(self, node):
+        from gz.msgs10.contacts_pb2 import Contacts as GzContacts
+        from gz.msgs10.odometry_pb2 import Odometry as GzOdometry
+        from gz.msgs10.twist_pb2 import Twist as GzTwist
+        from gz.transport13 import Node as GzNode
+        self.node, self.GzTwist = node, GzTwist
+        self.queue = collections.deque()
+        self.closed = False
+        self.received = {'gt': 0, 'bumper': 0}
+        self.guard = node.create_guard_condition(self.drain)
+        self.gz = GzNode()
+        self.pub = self.gz.advertise(GZ_CMD_VEL, GzTwist)
+        ok = [self.gz.subscribe(GzOdometry, GZ_GT_ODOM, lambda m: self.push('gt', m)),
+              self.gz.subscribe(GzContacts, GZ_BUMPER, lambda m: self.push('bumper', m))]
+        if ok.count(False):
+            raise RuntimeError(f'Gazebo transport refused a subscription ({GZ_GT_ODOM}, {GZ_BUMPER})')
+
+    def push(self, kind, msg):            # Gazebo's thread: queue only, never touch the referee here
+        if self.closed:
+            return
+        self.queue.append((kind, msg))
+        try:
+            self.guard.trigger()
+        except Exception:                 # the node is shutting down
+            pass
+
+    def drain(self):                      # ROS executor thread
+        while self.queue and not self.closed:
+            kind, m = self.queue.popleft()
+            self.received[kind] += 1
+            if kind == 'gt':
+                st, p, q, tw = m.header.stamp, m.pose.position, m.pose.orientation, m.twist
+                self.node.handle_gt(st.sec + st.nsec * 1e-9, (p.x, p.y, p.z, q.x, q.y, q.z, q.w),
+                                    (math.hypot(tw.linear.x, tw.linear.y), tw.angular.z))
+            else:
+                self.node.handle_contacts([(c.collision1.name, c.collision2.name) for c in m.contact])
+
+    def send(self, v, w):
+        out = self.GzTwist()
+        out.linear.x, out.angular.z = v, w
+        self.pub.publish(out)
+
+    def close(self):
+        self.closed = True
+        for t in (GZ_GT_ODOM, GZ_BUMPER):
+            try:
+                self.gz.unsubscribe(t)
+            except Exception:
+                pass
 
 
 def yaw_q(q):
@@ -139,14 +212,34 @@ class RefereeNode(Node):
 
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
                              reliability=ReliabilityPolicy.RELIABLE)
-        self.pub_cmd = self.create_publisher(Twist, '/sparkx/referee_private/cmd_vel', 10)
+        # ---- private link to the simulator (ground truth in, gated drive out): Gazebo transport, off the ROS graph
+        # (deep audit 11 Dec 2026). The ROS bridge path is a practice-only fallback; competition refuses it.
+        self.pub_cmd, self.link, link_err = None, None, ''
+        want = str(p('private_link', 'auto').value or 'auto')
+        if want not in ('auto', 'gz', 'ros'):
+            raise ValueError('private_link must be "auto", "gz" or "ros"')
+        if want != 'ros':
+            try:
+                self.link = GzLink(self)
+            except Exception as e:  # noqa: BLE001 - missing bindings, or the transport refused
+                link_err = f'{type(e).__name__}: {e}'
+        if self.link is None and (self.competition or want == 'gz'):
+            self.start_block = self.start_block or (
+                'the private link to the simulator (Gazebo transport for Python) does not work: '
+                + (link_err or 'private_link:=ros is not allowed in competition') +
+                '. Ground truth must not travel on the ROS graph that team software shares.')
+        elif self.link is None:
+            self.get_logger().warning(f'private link: Gazebo transport unavailable ({link_err or "private_link:=ros"}); '
+                                      'using the ROS bridge topics /sparkx/referee_private/* (practice only)')
+            self.pub_cmd = self.create_publisher(Twist, '/sparkx/referee_private/cmd_vel', 10)
+            self.create_subscription(Odometry, '/sparkx/referee_private/gt_odom', self.on_gt, qos_profile_sensor_data)
+            self.create_subscription(Contacts, '/sparkx/referee_private/bumper', self.on_bumper, qos_profile_sensor_data)
+        self.private_link = 'gz' if self.link else ('ros' if self.pub_cmd else 'none')
         self.pub_status = self.create_publisher(MissionStatus, '/sparkx/mission/status', 10)
         self.pub_events = self.create_publisher(MissionEvent, '/sparkx/mission/events', 50)
         self.pub_hints = self.create_publisher(Hint, '/sparkx/mission/hints', QoSProfile(
             depth=50, durability=DurabilityPolicy.TRANSIENT_LOCAL, reliability=ReliabilityPolicy.RELIABLE))
         self.create_subscription(Twist, '/cmd_vel', self.on_cmd, 10)
-        self.create_subscription(Odometry, '/sparkx/referee_private/gt_odom', self.on_gt, qos_profile_sensor_data)
-        self.create_subscription(Contacts, '/sparkx/referee_private/bumper', self.on_bumper, qos_profile_sensor_data)
         self.last_map = None
         self.last_sem = None
         self.last_clues = None
@@ -197,7 +290,8 @@ class RefereeNode(Node):
                                + ('' if self.competition else f' logs={self.log_dir}'))
         self.report_integrity()
         self.get_logger().info(f'lock-down: competition={self.competition} require_integrity={self.require_integrity} '
-                               f'violation_policy={self.violation_policy} ros_admin_services={ros_admin}')
+                               f'violation_policy={self.violation_policy} ros_admin_services={ros_admin} '
+                               f'private_link={self.private_link}')
         self.gz_ip = os.environ.get('GZ_IP', '')
         if self.competition and self.gz_ip != '127.0.0.1':
             self.get_logger().warning(
@@ -305,9 +399,15 @@ class RefereeNode(Node):
             for k in now:
                 self._suspects[k] = self._suspects.get(k, 0) + 1
                 if self._suspects[k] == 1:
-                    self.get_logger().warn(f'private-topic endpoint seen: {k[0]} {k[1]} {k[2]}')
-                    # before the start the organiser's bridge shows up half-discovered (seen in a live run)
-                    if '_NODE_NAME_UNKNOWN' in k[0] and self.ref.state == RUNNING:
+                    nameless = '_NODE_NAME_UNKNOWN' in k[0]
+                    if nameless and self.ref.state != RUNNING:
+                        # before the start the organiser's own bridge shows up half-discovered (seen in live practice
+                        # runs): say so plainly instead of a warning that reads like a rule violation
+                        self.get_logger().info(f'private-topic endpoint of a node still being discovered ({k[1]} {k[2]}): '
+                                               'normal while the simulator bridge starts')
+                    else:
+                        self.get_logger().warn(f'private-topic endpoint seen: {k[0]} {k[1]} {k[2]}')
+                    if nameless and self.ref.state == RUNNING:
                         self.graph_review.append(dict(t=round(self.ref.elapsed, 1), node=k[0], action=k[1], topic=k[2]))
             organiser = {n for n, _, _ in PRIVATE_ENDPOINTS}
             for (node, action, topic) in sorted(now):
@@ -369,19 +469,24 @@ class RefereeNode(Node):
         self.last_cmd = msg
         self.last_cmd_time = time.monotonic()
 
-    def on_gt(self, msg):
-        self.sim_t = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
+    def on_gt(self, msg):           # ROS bridge fallback (practice only); GzLink calls handle_gt directly
         p, q, tw = msg.pose.pose.position, msg.pose.pose.orientation, msg.twist.twist
+        self.handle_gt(msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9, (p.x, p.y, p.z, q.x, q.y, q.z, q.w),
+                       (math.hypot(tw.linear.x, tw.linear.y), tw.angular.z))
+
+    def handle_gt(self, t, pose, twist):
+        self.sim_t = t
         with self.lock:
-            ev = self.ref.update(self.sim_t, (p.x, p.y, p.z, q.x, q.y, q.z, q.w),
-                                 (math.hypot(tw.linear.x, tw.linear.y), tw.angular.z))
+            ev = self.ref.update(self.sim_t, pose, twist)
         self.emit(ev)
 
-    def on_bumper(self, msg):
+    def on_bumper(self, msg):       # ROS bridge fallback (practice only)
+        self.handle_contacts([(c.collision1.name, c.collision2.name) for c in msg.contacts])
+
+    def handle_contacts(self, pairs):
         ev = []
         with self.lock:
-            for c in msg.contacts:
-                a, b = c.collision1.name, c.collision2.name
+            for a, b in pairs:
                 other = b if a.startswith('sparkx_ugv') else a
                 ev += self.ref.on_contact(other)
         self.emit(ev)
@@ -409,7 +514,10 @@ class RefereeNode(Node):
         if self.ref.cmd_enabled() and time.monotonic() - self.last_cmd_time < self.cmd_timeout:
             out.linear.x = max(-self.max_v, min(self.max_v, self.last_cmd.linear.x))
             out.angular.z = max(-self.max_w, min(self.max_w, self.last_cmd.angular.z))
-        self.pub_cmd.publish(out)
+        if self.link is not None:
+            self.link.send(out.linear.x, out.angular.z)
+        elif self.pub_cmd is not None:
+            self.pub_cmd.publish(out)
         # physics watchdog: what the gate let through, and whether simulation time still advances
         if self.ref.state == RUNNING and self.ref.last_sim is not None:
             self.ref.physics.command(self.ref.last_sim, out.linear.x)
@@ -556,13 +664,15 @@ class RefereeNode(Node):
             # only judged reports keep their image, at most 2 MB each and 300 per run (v1.4)
             if req.evidence.data and code not in ('RATE_LIMITED', 'MISSION_NOT_RUNNING', 'INVALID_REQUEST') and \
                     len(req.evidence.data) <= 2_000_000 and len(os.listdir(os.path.join(self.log_dir, 'evidence'))) < 300:
-                fn = os.path.join(self.log_dir, 'evidence', f'{self.ref.elapsed:07.1f}_{code}_{sid or "none"}.'
+                # the organiser's files carry the real reason of a rejection; the team's answer does not (v1.6)
+                why = self.ref.last_report_info.get('reason', code)
+                fn = os.path.join(self.log_dir, 'evidence', f'{self.ref.elapsed:07.1f}_{why}_{sid or "none"}.'
                                   f'{"png" if "png" in req.evidence.format.lower() else "jpg"}')
                 open(fn, 'wb').write(bytes(req.evidence.data))
             # team text is shortened and the log capped at 20 MB: a flood of huge reports must not fill the disk
             rec = dict(t=self.ref.elapsed, code=code, survivor=sid, frame=frame[:64], x=req.estimated_position.point.x,
                        y=req.estimated_position.point.y, source=req.detection_source[:64], confidence=req.confidence,
-                       description=req.description[:500])
+                       description=req.description[:500], **self.ref.last_report_info)   # F1: the numbers behind the verdict
             rp = os.path.join(self.log_dir, 'reports.jsonl')
             if not os.path.exists(rp) or os.path.getsize(rp) < 20_000_000:
                 with open(rp, 'a') as f:
@@ -626,10 +736,19 @@ class RefereeNode(Node):
         m2w_vec = lambda x, y: (ref.start.x + np.cos(ref.start.yaw) * x - np.sin(ref.start.yaw) * y,  # noqa: E731
                                 ref.start.y + np.sin(ref.start.yaw) * x + np.cos(ref.start.yaw) * y)
         # a malformed map or record scores 0 for that part; it must never stop the summary being written
+        with self.lock:
+            held_ev = ref.settle()           # v1.5: clue bonuses and late reports, held back until the end
+        try:
+            self.emit(held_ev)
+        except Exception:  # noqa: BLE001
+            pass
         try:
             if map_problem(grid):
                 grid = None
-            mq = EV.evaluate_map(grid, ref, m2w_vec)
+            # v1.5: only map cells the rover could have sensed from its true path count
+            vis = EV.visible_mask(ref.trajectory, ref.static_rows, ref.gt_origin, ref.gt_res, ref.gt_occ.shape,
+                                  rmax=R.MAP_SENSOR_RANGE_M, slack=R.MAP_VISIBLE_SLACK_M) if grid is not None else None
+            mq = EV.evaluate_map(grid, ref, m2w_vec, visible=vis)
         except Exception as e:
             mq = dict(score=0.0, note=f'map could not be evaluated: {type(e).__name__}')
         try:
@@ -655,7 +774,8 @@ class RefereeNode(Node):
                        physics=ref.physics.summary(), needs_review=ref.physics.summary()['needs_review'] or bool(
                            getattr(self, 'graph_review', [])) or bool(getattr(self, 'topic_review', [])), stack_integrity=integ,
                        competition=self.competition, violation_policy=self.violation_policy,
-                       gz_ip=getattr(self, 'gz_ip', ''),
+                       gz_ip=getattr(self, 'gz_ip', ''), private_link=getattr(self, 'private_link', ''),
+                       private_link_msgs=dict(self.link.received) if getattr(self, 'link', None) else {},
                        elapsed_s=round(ref.elapsed, 1), time_limit_s=ref.time_limit,
                        rescued=ref.rescue_order, survivors_total=len(ref.survivors),
                        hints_released=ref.released, collisions=ref.collisions, false_reports=ref.false_reports,
@@ -663,6 +783,7 @@ class RefereeNode(Node):
                        health=round(ref.health, 1), map=mq, semantics=sem, localization=loc,
                        aftershocks=[a['id'] for a in ref.aftershocks_done],
                        clues=(sub or {}).get('clues', []),
+                       clue_areas=[dict(t=a, hint=b, status=c, x=d, y=e, r=f, note=g) for a, b, c, d, e, f, g in ref.clue_log[:5000]],
                        score_breakdown=[dict(t=round(t, 1), points=round(p, 1), type=ty, text=tx)
                                         for t, p, ty, tx, _ in ref.score_items],
                        trajectory=[[round(v, 2) for v in r] for r in ref.trajectory])
@@ -674,14 +795,18 @@ class RefereeNode(Node):
             from PIL import Image
             try:    # the exact grid that was scored, so the map formula can be re-checked offline
                 i = grid.info
+                q = i.origin.orientation
                 np.savez_compressed(os.path.join(self.log_dir, 'team_map.npz'),
                                     data=np.asarray(grid.data, np.int8).reshape(i.height, i.width),
-                                    resolution=i.resolution, origin=[i.origin.position.x, i.origin.position.y])
+                                    resolution=i.resolution, origin=[i.origin.position.x, i.origin.position.y],
+                                    origin_yaw=math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y ** 2 + q.z ** 2)))
             except Exception:
                 pass
             try:    # a picture that cannot be drawn must not cost the final status and score line
-                d = np.asarray(grid.data, np.int16).reshape(grid.info.height, grid.info.width)
-                img = np.where(d < 0, 205, np.where(d >= 65, 0, 254)).astype(np.uint8)
+                d = np.asarray(grid.data, np.int8).reshape(grid.info.height, grid.info.width)
+                img = np.full(d.shape, 254, np.uint8)        # one byte per cell: the largest allowed map is 16 MB
+                img[d >= 65] = 0
+                img[d < 0] = 205
                 Image.fromarray(img[::-1]).save(os.path.join(self.log_dir, 'team_map.png'))
             except Exception as e:  # noqa: BLE001
                 self.get_logger().warn(f'team_map.png not written: {type(e).__name__}')
@@ -704,6 +829,8 @@ def main():
     except (KeyboardInterrupt, rclpy.executors.ExternalShutdownException):
         pass
     finally:
+        if node.link is not None:
+            node.link.close()
         if node.ref.state != FINISHED:
             node.ref.finish('SHUTDOWN')
         node.finalize()

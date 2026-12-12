@@ -1,4 +1,4 @@
-# SparkX Disaster Response Challenge — Rules & Scoring (v1.4)
+# SparkX Disaster Response Challenge — Rules & Scoring (v1.6)
 
 Robotics & AI challenge · **IIIT Allahabad** · **STEMLearn.AI** · **Airoot** · presented at **IIT Bombay Techfest**.
 
@@ -72,23 +72,39 @@ is **confirmed** only if, at that moment, all of these hold:
 A confirmed rescue releases the clue attached to that survivor (if any). A rejected report costs
 points unless the reason was `MISSION_NOT_RUNNING`, `RATE_LIMITED` or `INVALID_REQUEST`.
 
-### Clue-led rescues (v1.4)
+**One answer for "no rescue here" (v1.6).** If nobody un-rescued is within 2.0 m, or the view is
+blocked, or the reported position is off by more than 1.0 m, the referee gives the same answer
+each time: result code `NO_SURVIVOR_IN_RANGE` with one fixed message. It does not say which of the
+three it was (`NO_LINE_OF_SIGHT` and `POSITION_MISMATCH` are no longer sent), because the
+difference would tell a rover whether a real person is nearby: a mannequin and a person must look
+the same to a report. The penalty is unchanged. What to do is the same in all three cases: go
+closer, get a clear view, measure again.
+
+### Clue-led rescues (v1.4, v1.5, v1.6)
 
 The +50 for a clue-led rescue is paid only if your rover really used the clue. The referee reads
 your `/team/clues` and checks, for the clue that names the person you rescued:
 
 1. its entry had `status` `SEARCHING`, with a `search_center` (in your `map` frame) and a
    `search_radius_m` of at most 8 m;
-2. the person was inside that circle (1 m of slack);
+2. the person was inside that circle (1 m of slack). The centre is read in the fixed start frame
+   (`map` = the rover's start pose), as your map and your record are, **not** through your
+   `map → base_link`: if your SLAM drifts, use a larger area (up to 8 m) (v1.5);
 3. that area was published **before the rover could see the person**, i.e. before it first came
-   within 15 m of them with a clear line of sight after the clue was released. Areas published after
-   that moment are ignored, so the area that counts is the last one you published before it.
+   within 60 m of them with a clear line of sight after the clue was released (v1.6: was 30 m).
+   Areas published after that moment are ignored, so the area that counts is the last one you
+   published before it;
+4. the rover had not already been within 8 m of the person, with a clear line of sight, before the
+   clue was released: a person you found before their clue did not need it (v1.5).
 
 A search area may be refined freely, but its centre may jump (more than 3 m from where it last
-settled) at most 3 times per clue; a fourth jump forfeits that clue's +50. Only the first entry per
+settled) only **once** per clue: one correction is allowed, a second jump forfeits that clue's +50
+(v1.6: was 3 jumps). Work out the area from the clue text and your own map before you publish it,
+and publish it before you drive towards it. Only the first entry per
 `hint_id` in a message is read. A person you find without your search area
 pointing at them is still a full rescue (+100 and the accuracy bonus), just without the +50. The
-referee never tells you whether an area was right.
+referee never tells you during the run whether an area was right: the rescue is answered with +100
+and the accuracy bonus, and every +50 is added at the end of the mission as a `CLUE_BONUS` event (v1.5).
 
 ### Timing rules
 
@@ -97,7 +113,7 @@ slower than a wall clock, these clocks slow down with it.
 
 | Rule | What the referee measures | Penalty |
 |---|---|---|
-| **Report window: 10 s** | The clock for a survivor starts when the rover is within 2.0 m of them with a clear line of sight (the two conditions of the table above that do not depend on your report). The rescue has to be confirmed within 10 s. Being out of the zone (farther than 2.0 m, or no line of sight) for at least 5 s resets the clock; a shorter absence does not. | −20 once per survivor (`LATE_REPORT`). The survivor can still be rescued afterwards for full points. |
+| **Report window: 10 s** | The clock for a survivor runs while the rover is within 2.0 m of them with a clear line of sight (the two conditions of the table above that do not depend on your report). The rescue has to be confirmed within 10 s of time inside that zone. Only time inside counts; being out of the zone (farther than 2.0 m, or no line of sight) for at least 30 s resets the clock, a shorter absence does not (v1.5: was 5 s). | −20 once per survivor (`LATE_REPORT`), charged at the end of the mission, not during the run (v1.5). The survivor can still be rescued afterwards for full points. |
 | **Idle limit: 60 s** | The rover has to move at least 0.5 m in every 60 s. Turning on the spot is not moving. | −10 for every full 60 s without it (`IDLE`). |
 | **Time limit** | The run ends when the world's time limit is reached. | No return bonus and no time bonus; everything scored until then counts. |
 | **Report rate** | At most one report every 3 s. | A faster report is answered `RATE_LIMITED` and is not judged. |
@@ -112,16 +128,16 @@ The limits are also in `GetMissionInfo` (`report_window_s`, `idle_limit_s`, `idl
 |---|---|
 | Confirmed rescue | +100 |
 | Position accuracy bonus | +20 at 0 m error, falling linearly to 0 at 1 m |
-| Clue-led rescue: your rover found the person **through the clue** (section 2) | +50 |
+| Clue-led rescue: your rover found the person **through the clue** (section 2); added at the end of the mission (`CLUE_BONUS`) | +50 |
 | `EndMission` called inside the base zone (3 m radius) with ≥ 1 rescue | +100 |
 | All survivors rescued **and** ended in the base zone | +5 per full minute left |
-| Map quality: coverage of reachable space × wall quality (precision and recall, 0.3 m tolerance) × free-space precision (free cells must be drivable ground) | 0 … 100 |
-| Semantic record: (½ landmark recall + ½ survivor recall) × precision. Landmarks within 2 m with the right colour; other real objects (markers, landmarks no clue uses) are neutral; every false object lowers the precision | 0 … 50 |
-| Rejected rescue report | −25 |
-| Report window exceeded at a survivor (`LATE_REPORT`, once per survivor) | −20 |
+| Map quality: coverage of reachable space × wall quality (precision and recall, 0.3 m tolerance) × free-space precision (free cells must be drivable ground). Only map cells the rover could have sensed from its true path count (within 60 m, in line of sight at lidar height, 1 m of slack); cells it never could have seen earn nothing and cost nothing (v1.5) | 0 … 100 |
+| Semantic record: (½ landmark recall + ½ survivor recall) × precision. Each landmark is decided by the **first** object of its class listed within 2 m of it: the right colour (where the landmark has one) and, for a sign, the right text make it a hit; a wrong colour or text is false; a missing one is neutral (v1.5). Later objects at the same landmark, real fires, a person listed again, and other real objects (markers, landmarks no clue uses) are neutral; every false object lowers the precision | 0 … 50 |
+| Rejected rescue report: each of the first 3 / every one from the 4th on (v1.5) | −25 / −50 |
+| Report window exceeded at a survivor (`LATE_REPORT`, once per survivor; charged at the end of the mission) | −20 |
 | Every full 60 s without moving 0.5 m (`IDLE`) | −10 |
-| Collision with an obstacle element (a new contact; 1 s without contact, or every 10 s of continuous contact, starts a new one) | −10 |
-| Touching a survivor (at most once per 10 s per survivor) | −50 |
+| Collision with an obstacle: −10 when a contact with an object starts and again for every 10 s it lasts, at most −50 per contact; a contact ends after 1 s without touching that object (v1.5) | −10 … −50 |
+| Touching a person **or a mannequin** (the same event and text for both; at most once per 10 s per figure) (v1.5) | −50 |
 | Inside a fire's hazard radius | −2 per second (charged once where fires overlap) |
 | Rover rolled or pitched over (> 57°) | −100, rover disabled, run ends |
 | Manual intervention by an organiser | −75 |
@@ -133,8 +149,23 @@ whatever was scored until then counts, but there is no return bonus.
 The final score is the exact sum of all points, rounded once to a whole number. Each event shows
 how far it moved that rounded total, so the events always add up to the final score.
 
-Scores of several worlds are added up (best run per world). The leaderboard is produced with
-`ros2 run sparkx_referee leaderboard`.
+### Leaderboard (v1.6)
+
+Every team is run the same number of times on every official world (the event announces the
+number). Runs differ a little even with unchanged code, so one run does not decide.
+
+- **World score = the average of all your official runs on that world.** There is no "best run".
+- **Total = the sum of your world scores.**
+- A **disqualified** run counts 0 in the average (or its own score, if that was below 0).
+- A run that could not be scored because of the **organisers' machine** (missing ML kit, a
+  simulator fault, a simulation that ran too slowly) is not a run: it is repeated.
+- A team with **fewer runs than the others** is listed as INCOMPLETE below every complete team; a
+  missing run is never a free 0 and never a free skip.
+- **Ties:** higher total first, then more people rescued, then less mission time. Teams equal in
+  all three share a rank.
+
+The leaderboard is produced with `ros2 run sparkx_referee leaderboard` (the evaluator tool uses
+the same code).
 
 ## 4. What a team may change — the lock-down
 
@@ -181,6 +212,13 @@ A submission that contains anything outside the four files is rejected before it
 
 - Your software runs on the organisers' machine with a memory limit (8 GB unless announced
   otherwise) and no network access to rely on; a GPU only if the event announces one.
+- **CPU limit (v1.6).** Your whole stack together may use at most **6 CPU cores** (unless the event
+  announces another number; never fewer than 4). That is about twice what the organisers' reference
+  solution uses on average, and above the busiest moments of every honest stack measured so far, so
+  honest code does not notice it; code that asks for more is slowed down by the operating system,
+  it is not penalised. The simulator and the referee have their own cores. Every
+  run also records how fast the simulation ran; a run on a simulation that was too slow is checked
+  by a person and repeated if the machine was the cause.
 - **The official ML kit is the only machine-learning software you can rely on.** Every evaluation
   machine has exactly this, and nothing more: Python 3.12, **numpy 1.26.4**, **OpenCV 4.6** (`cv2`,
   including `cv2.ml`), **`onnxruntime` 1.32.0** (CPU only, `providers=["CPUExecutionProvider"]`) and the

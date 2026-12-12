@@ -15,7 +15,7 @@ float32 elapsed_s          # mission time (sim seconds while RUNNING)
 float32 time_limit_s
 float32 remaining_s
 
-int32 score                # current automatic score (see RULES.md)
+int32 score                # current automatic score (see RULES.md); clue bonuses and late reports are added at the end
 uint16 survivors_rescued
 uint16 survivors_total     # 0 when the organizer hides the number of survivors
 uint16 hints_released
