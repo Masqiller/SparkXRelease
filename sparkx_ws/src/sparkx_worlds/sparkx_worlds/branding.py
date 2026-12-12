@@ -374,7 +374,10 @@ def flag_stemlearn_light():
     w, h = 512, 1920
     img = _panel(w, h, (250, 250, 250), 9)
     _paste_c(img, stemlearn_official(width=w - 90, part='icon'), w / 2, h * 0.15)
-    _paste_c(img, stemlearn_official(height=w - 190, width=1150, part='name').rotate(90, expand=True), w / 2, h * 0.6)
+    _paste_c(img, stemlearn_official(height=w - 190, width=820, part='name').rotate(90, expand=True), w / 2, h * 0.53)
+    chip = Image.new('RGBA', (w - 80, 300), INK + (255,))
+    _paste_c(chip, partner('4_techfest', w - 150, 200), (w - 80) / 2, 150)
+    img.alpha_composite(chip, (40, int(h * 0.86) - 150))
     return _grime(img, 0.1, 19)
 
 
@@ -386,7 +389,10 @@ def panel_stemlearn_main():
     d = ImageDraw.Draw(img)
     f = font(34, 'regular')
     _spaced(d, (w - _spaced_w(d, 'POWERED BY', f, 7)) / 2, 52, 'POWERED BY', f, NAVY_TXT, 7)
-    _paste_c(img, stemlearn_official(height=290, width=w - 200), w / 2, h * 0.58)
+    _paste_c(img, stemlearn_official(height=270, width=w - 360), w / 2 - 130, h * 0.57)
+    chip = Image.new('RGBA', (230, 250), INK + (255,))
+    _paste_c(chip, partner('4_techfest', 190, 150), 115, 125)
+    img.alpha_composite(chip, (w - 60 - 230 - 80, int(h * 0.57) - 125))
     return _grime(img, 0.12, 14)
 
 
