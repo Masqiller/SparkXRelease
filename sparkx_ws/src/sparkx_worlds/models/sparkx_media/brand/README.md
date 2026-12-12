@@ -3,7 +3,7 @@
 ## Partner header (posters, start gate, start pad, flags, dashboards, video)
 
 The official SparkX header, supplied by the organisers. Left to right is the partner priority:
-**1 IIIT Allahabad · 2 STEMLearn.AI · 3 Airoot · 4 Presented at IIT Bombay Techfest.**
+**1 IIIT Allahabad (emblem) · 2 STEMLearn.AI (largest) · 3 Airoot · 4 IIT Bombay Techfest (logo).**
 Wherever several logos stand together they keep this order. The single-sponsor posters at the start
 pad feature the main sponsor, **STEMLearn.AI** (all four flags and the container board); Airoot keeps the
 tent board (see the table at the top of `sparkx_worlds/branding.py`).
