@@ -1,6 +1,6 @@
 SparkX Disaster Response Challenge - team release
-Stack fingerprint (seal): ecd2b38f7e76c09b
-Built: 2026-12-12T20:45Z
+Stack fingerprint (seal): 4dc8694da47b8d63
+Built: 2026-12-12T21:32Z
 
 What is here
   README.md, sparkx_ws/    the simulation stack, referee and the four STARTER team files

@@ -1,7 +1,7 @@
 6fd308e3e74b274fed11d182c474092e1bc6e7068b8482ab0bb6919780925cfc  ./.gitignore
 da2fd911ea87dcf6d01ec981fe9b0b7410a30344620e921a53229b685a0d2f8d  ./media/sparkx_cover.jpg
 c194dde0d21fbf114ecbc630a5777131e34a4d2c6b60a5225a618d71763b5276  ./README.md
-cc309147ed1534abc6324e5a2490f1ec16a922b9312f12c161a32383b21e2bcd  ./RELEASE_INFO.txt
+6264489df44bb1053d0e8cd9eda199c54f1e435cd4f96b453a58d249d6811eba  ./RELEASE_INFO.txt
 35a8108faec18da298bf17cf616d3b9dc438a20661388d75c199be529511d128  ./sparkx_ws/docker/Dockerfile
 5db1d951b9381e5fa94d441fd9125aee5312dc6cde50feda144698a01ac01006  ./sparkx_ws/docker/Dockerfile.team
 f23c0d1acbd680fa7c9a2b2c4e355c4d4fcb5b937007b4e4fd018267e166a347  ./sparkx_ws/.dockerignore
@@ -16,7 +16,7 @@ afade01acfd2d2c4e4322a2def7223d7a5c622691dd2fcf4192b21f3e2e0e05d  ./sparkx_ws/do
 6d57f69c9f927b320fad3f4ac8dfb64d473a5155f6ac7d2213bbec51ba6bd485  ./sparkx_ws/docs/media/container.jpg
 03b7f84a8169ebdb13ec91f871eb2dd32e63255ef1490e5123186869dd57ebe7  ./sparkx_ws/docs/media/crater.jpg
 935ecc299a2db9b1d206ea4d86504cca5f17f354d922644a093ebe2aa2d5b811  ./sparkx_ws/docs/media/kit_parts.jpg
-9ec55ba8f7f96c3d77cf934e9bb5aee5b54e04332cfdf7cd07303df20c6caba0  ./sparkx_ws/docs/media/mission_video_frames.jpg
+ada78830dae03a349963aac87a5cb916778aad494ef8200023b23047bd560de3  ./sparkx_ws/docs/media/mission_video_frames.jpg
 2afff601f37ddb545fdc6293a43d7cd020a6ac471cf3534b11ff40fa43d1b8ad  ./sparkx_ws/docs/media/overview.jpg
 424570d62b6da33a62e9f804eace465c15527188ec54ba05a3576d1da68c8c9b  ./sparkx_ws/docs/media/rover_camera_and_thermal.jpg
 df60e0d7ab56411b678108e4c67b1233d18a5754c3bdacfa4676c26a13accf32  ./sparkx_ws/docs/media/rover_front.jpg
@@ -30,7 +30,7 @@ e4713af5c9bfd6159010a7af7568350d10c08e63ea13e26f9c60a3efb307e899  ./sparkx_ws/do
 5c008c750cac9d797a765c8bc79efb08ed95e88cb31c49b5a0a8f3fdbdc796ee  ./sparkx_ws/docs/media/water_tower.jpg
 6f91f6d8f35be99aa01e306781efc2e402859bbb5920be94b2cbd766d592f5cf  ./sparkx_ws/docs/RULES.md
 34c46c52ca1849957ef314404c6634724002707c0380168e1dd19094562d5274  ./sparkx_ws/docs/TEAM_GUIDE.md
-323f56efd9a0be35a002c62ab64e1e6bea9703c68812172f437971d1277a3065  ./sparkx_ws/LOCKED_MANIFEST.sha256
+fceefe0f26a567457db93ad22685e3c056baaf3bccfa4940380b9aa853653f74  ./sparkx_ws/LOCKED_MANIFEST.sha256
 c50c760277c4d84aabd6ffd4d7576afc1b5de68f0bfb27bc7ea3edea458dd756  ./sparkx_ws/README.md
 9754c6686ead594a4d8d336a97c29f0880957ea0b0314f45b0d246227ab402c3  ./sparkx_ws/src/sparkx_baseline/launch/baseline.launch.py
 b743db4e2553df9eebfd16a353c3f3c8f3341dd4942995d9b4d0dbba27f3c520  ./sparkx_ws/src/sparkx_baseline/package.xml
